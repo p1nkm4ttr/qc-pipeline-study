@@ -1,0 +1,20 @@
+# environment
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# documentation and write-ups stay local
+PLAN.md
+README.md
+notebooks/
+report/
+poster/
+slides/
+.ipynb_checkpoints/
+*.ipynb
+*.md
+
+# heavy outputs
+results/*.pkl
