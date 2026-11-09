@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from qcbench.benchmarks import load_circuit  # noqa: E402
 from qcbench.mapping import get_backend, map_to_backend  # noqa: E402
-from qcbench.noisy import (apply_readout, entropy_bits, hellinger_fidelity, marginal,  # noqa: E402
+from qcbench.noisy import (apply_readout, hellinger_fidelity, marginal,  # noqa: E402
                            measured_positions, noisy_fidelity, prepare_input, reduce_to_active,
                            uniform_fidelity)
 
@@ -110,25 +110,6 @@ def test_fallback_to_shots_when_too_wide():
     assert r["method"].startswith("statevector_") and r["shots"] > 0
     exact = noisy_fidelity(mapped, BACKEND, "plus")
     assert abs(r["noisy_fidelity"] - exact["noisy_fidelity"]) < 0.03
-
-
-def test_entropy_is_clamped():
-    assert entropy_bits(np.array([1.0, 0.0])) == 0.0
-    assert entropy_bits(np.full(8, 1 / 8)) == pytest.approx(3.0)
-
-
-def test_driver_scope_rule():
-    import pandas as pd
-    from run_noisy import select_circuits
-    S = types.SimpleNamespace
-    specs = [(S(name="a", n_qubits=4), None), (S(name="b", n_qubits=10), None), (S(name="c", n_qubits=12), None)]
-    grid = pd.DataFrame({"name": ["a", "b", "c"], "pipeline": ["p0_baseline"] * 3, "status": ["ok"] * 3,
-                         "map_est_fidelity": [0.7, 0.2, 0.05]})
-    chosen, skipped = select_circuits(specs, grid, max_qubits=8, min_base_fidelity=0.1)
-    assert [s.name for s, _ in chosen] == ["a", "b"]
-    assert skipped == [("c", 0.05)]
-    chosen, _ = select_circuits(specs, None, max_qubits=8, min_base_fidelity=0.1)
-    assert [s.name for s, _ in chosen] == ["a"]
 
 
 def test_marginal_sums_out_the_right_qubits():

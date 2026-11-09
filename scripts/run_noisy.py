@@ -41,11 +41,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from qcbench.benchmarks import load_all  # noqa: E402
-from qcbench.config import FAKE_BACKEND_NAME, RESULTS_DIR  # noqa: E402
+from qcbench.config import FAKE_BACKEND_NAME, RESULTS_DIR, SHOTS  # noqa: E402
 from qcbench.correctness import equivalent  # noqa: E402
 from qcbench.mapping import get_backend, map_to_backend  # noqa: E402
 from qcbench.measures import estimated_fidelity, static_measures  # noqa: E402
-from qcbench.noisy import INPUT_STATES, noisy_fidelity  # noqa: E402
+from qcbench.noisy import INPUT_STATES, MAX_DM_QUBITS, noisy_fidelity  # noqa: E402
 from qcbench.pipelines import available, get_pipeline  # noqa: E402
 from run_all import circuit_hash, code_hash, git_hash, normalise  # noqa: E402
 
@@ -79,7 +79,25 @@ def select_circuits(specs, grid: pd.DataFrame | None, max_qubits: int, min_base_
     return chosen, skipped
 
 
-def load_done(path: Path, backend: str, in_scope, hashes: dict[str, str], code_fp: str):
+def wrong_method(row: dict, want_shots: int | None) -> bool:
+    """True if `row` was simulated with different settings than this run asks
+    for: a sampled row when the exact method is wanted (unless the row's width
+    forced the fallback), an exact row or a different shot count when
+    --shots is given. Such rows are redone, not reused, so a resume cannot
+    leave a file mixing methods without saying so."""
+    method = str(row.get("method", ""))
+    if want_shots is not None:
+        return method != f"statevector_{want_shots}_shots"
+    if method == "density_matrix_exact":
+        return False
+    n_active = int(float(row.get("n_active") or 0))
+    # a sampled row is what a default run would have produced only if the width forced the
+    # fallback AND it used the default shot count
+    return not (method == f"statevector_{SHOTS}_shots" and n_active > MAX_DM_QUBITS)
+
+
+def load_done(path: Path, backend: str, in_scope, hashes: dict[str, str], code_fp: str,
+              want_shots: int | None = None):
     if not path.exists():
         return [], set()
     rows = list(csv.DictReader(open(path, newline="")))
@@ -88,23 +106,28 @@ def load_done(path: Path, backend: str, in_scope, hashes: dict[str, str], code_f
         raise SystemExit(f"{path} holds rows for backend {others}, refusing to resume with {backend}; "
                          "use --out to pick another file")
     keep, done = [], set()
-    n = {"retried": 0, "stale": 0, "kept_failed": 0, "kept_stale": 0}
+    n = {"retried": 0, "stale": 0, "method": 0, "kept_failed": 0, "kept_stale": 0, "kept_method": 0}
     for r in rows:
         key = (r["name"], r["pipeline"], r["input_state"])
         failed = r.get("status") != "ok"
         h = r.get("circuit_hash", "")
         stale = bool(h) and key[0] in hashes and h != hashes[key[0]]
-        if failed or stale:
+        method = not failed and wrong_method(r, want_shots)
+        if failed or stale or method:
+            why = "retried" if failed else ("stale" if stale else "method")
             if in_scope(*key):
-                n["retried" if failed else "stale"] += 1
+                n[why] += 1
                 continue
-            n["kept_failed" if failed else "kept_stale"] += 1
+            n["kept_failed" if failed else ("kept_stale" if stale else "kept_method")] += 1
             keep.append(r)
             continue
         keep.append(r)
         done.add(key)
-    print(f"resume: {len(done)} rows reused; retried {n['retried']} failed and {n['stale']} stale rows in scope; "
-          f"kept {n['kept_failed']} failed and {n['kept_stale']} stale rows OUTSIDE scope")
+    print(f"resume: {len(done)} rows reused; redoing {n['retried']} failed, {n['stale']} stale and {n['method']} "
+          f"other-method rows in scope; kept {n['kept_failed']} failed, {n['kept_stale']} stale and "
+          f"{n['kept_method']} other-method rows OUTSIDE scope")
+    if n["kept_method"]:
+        print("WARNING: the file now mixes simulation methods; widen the scope or use --out to keep them apart")
     old = {r.get("code_hash", "") for r in keep} - {code_fp}
     if old:
         print(f"WARNING: reused rows were produced by code fingerprint {sorted(old)}, current is {code_fp}")
@@ -169,7 +192,8 @@ def main():
     kept, done = [], set()
     if args.resume and out.exists():
         shutil.copy2(out, out.with_suffix(out.suffix + ".bak"))
-        kept, done = load_done(out, backend_name, in_scope, {s.name: circuit_hash(s) for s, _ in specs}, code_fp)
+        kept, done = load_done(out, backend_name, in_scope, {s.name: circuit_hash(s) for s, _ in specs}, code_fp,
+                               want_shots=args.shots)
 
     f = open(out, "w", newline="")
     w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")

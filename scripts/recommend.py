@@ -40,6 +40,7 @@ from qcbench.config import FAKE_BACKEND_NAME, FAMILIES, FIGURES_DIR, RESULTS_DIR
 from qcbench.features import feature_table  # noqa: E402
 from qcbench import recommender as rec  # noqa: E402
 from plot_results import COLOURS, INK, LABELS, _stamp, style  # noqa: E402
+from run_all import circuit_hash  # noqa: E402
 
 TARGET_LABELS = {"est_fidelity": "est. fidelity", "noisy_fidelity": "noisy fidelity",
                  "two_qubit_gates": "two-qubit gates", "total_gates": "total gates", "depth": "depth",
@@ -78,12 +79,22 @@ def win_matrix_figure(wm: pd.DataFrame, targets: list[str], out: Path):
                 continue
             r = wm.loc[(fam, t)]
             p = r["winner"]
+            tied = int(r["n tied"]) if "n tied" in r.index else 1
+            if p == "tie":
+                ax.add_patch(plt.Rectangle((j, i), 1, 1, facecolor="#f1f0ea", edgecolor="#c3c2b7", linewidth=0,
+                                           hatch="///"))
+                ax.add_patch(plt.Rectangle((j, i), 1, 1, facecolor="none", edgecolor="white", linewidth=2))
+                ax.text(j + 0.5, i + 0.42, "tie", ha="center", va="center", fontsize=8, color=INK, fontweight="bold")
+                ax.text(j + 0.5, i + 0.72, f"all {tied} equal", ha="center", va="center", fontsize=7, color=INK)
+                continue
             ax.add_patch(plt.Rectangle((j, i), 1, 1, facecolor=COLOURS.get(p, BASE_COLOUR), edgecolor="white",
                                        linewidth=2))
             ax.text(j + 0.5, i + 0.42, SHORT.get(p, p), ha="center", va="center", fontsize=8, color="white",
                     fontweight="bold")
-            ax.text(j + 0.5, i + 0.72, f"best on {int(round(r['share within tol'] * r['n']))}/{int(r['n'])}",
-                    ha="center", va="center", fontsize=7, color="white")
+            sub = f"best on {int(round(r['share within tol'] * r['n']))}/{int(r['n'])}"
+            if tied > 1:
+                sub += f", {tied} tied"
+            ax.text(j + 0.5, i + 0.72, sub, ha="center", va="center", fontsize=7, color="white")
     ax.set_xlim(0, len(targets)); ax.set_ylim(len(fams), 0)
     ax.set_xticks(np.arange(len(targets)) + 0.5); ax.set_xticklabels([TARGET_LABELS[t] for t in targets], fontsize=9)
     ax.set_yticks(np.arange(len(fams)) + 0.5); ax.set_yticklabels(fams, fontsize=9)
@@ -94,9 +105,11 @@ def win_matrix_figure(wm: pd.DataFrame, targets: list[str], out: Path):
     ax.set_title("Which pipeline wins each family, per cost measure (after mapping)", fontsize=11, color=INK,
                  loc="left", pad=28)
     fig.text(0.01, 0.01, "cell = pipeline with the lowest mean regret over the family's circuits; "
-             "\"best on k/n\" = circuits where it is within tolerance of the best. Grey = do nothing beats every pipeline.",
-             fontsize=7.5, color=INK, wrap=True)
-    _stamp(fig, out); fig.tight_layout(rect=(0, 0.06, 1, 1)); fig.savefig(out, dpi=160); plt.close(fig)
+             "\"best on k/n\" = circuits where it is within tolerance of the best.\n"
+             "\"m tied\" = pipelines whose mean regret is within tolerance of the lowest, winner included.\n"
+             "Grey = the unoptimised baseline has the lowest regret. Hatched = every pipeline ties (nothing to gain "
+             "on that measure).", fontsize=7.5, color=INK)
+    _stamp(fig, out); fig.tight_layout(rect=(0, 0.11, 1, 1)); fig.savefig(out, dpi=160); plt.close(fig)
 
 
 def recommender_figure(summary: pd.DataFrame, targets: list[str], out: Path):
@@ -138,7 +151,9 @@ def main():
     noisy = pd.read_csv(noisy_path) if noisy_path.exists() else None
     if noisy is None:
         print(f"no noisy grid at {noisy_path}: noisy_fidelity target skipped")
-    X = feature_table(load_all())
+    specs = list(load_all())
+    X = feature_table(specs)
+    hashes = {s.name: circuit_hash(s) for s, _ in specs}   # the current benchmark files are the reference
     groups = X.family
     RESULTS_DIR.mkdir(exist_ok=True); FIGURES_DIR.mkdir(exist_ok=True)
     X.to_csv(RESULTS_DIR / "features.csv")
@@ -149,7 +164,17 @@ def main():
     wm_rows, summary_rows = [], []
     for tn in dict.fromkeys(matrix_targets + targets):
         t = rec.TARGETS[tn]
-        V = rec.value_table(grid, t, noisy, max_floor=args.max_floor)
+        dropped: dict[str, str] = {}
+        V = rec.value_table(grid, t, noisy, max_floor=args.max_floor, dropped=dropped, hashes=hashes)
+        if dropped:
+            gone = {n: why for n, why in dropped.items() if n not in V.index}
+            trimmed = {n: why for n, why in dropped.items() if n in V.index}
+            if gone:
+                print(f"\n[{tn}] circuits excluded from the comparison: " +
+                      "; ".join(f"{n} ({why})" for n, why in sorted(gone.items())))
+            if trimmed:
+                print(f"[{tn}] circuits scored on their current rows only: " +
+                      "; ".join(f"{n} ({why})" for n, why in sorted(trimmed.items())))
         R = rec.regret_table(V, t)
         fw = rec.family_winners(R, groups, t.tol)
         for fam, r in fw.iterrows():

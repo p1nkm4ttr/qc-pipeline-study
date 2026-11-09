@@ -49,7 +49,7 @@ def scatter(info, pipelines, out):
     ax.plot([0, 1], [0, 1], color=INK, linewidth=1, linestyle="--")
     ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("estimated fidelity (product of 1 - gate error, after mapping)", fontsize=9, color=INK)
-    ax.set_ylabel("Hellinger fidelity, noisy density matrix vs ideal", fontsize=9, color=INK)
+    ax.set_ylabel("Hellinger fidelity, noise-model simulation vs ideal", fontsize=9, color=INK)
     ax.set_title("Does the static estimate match the noise model?", fontsize=11, color=INK, loc="left")
     style(ax); ax.xaxis.grid(True, color=GRID, linewidth=0.8)
     # input-state key drawn by hand so colour stays the pipeline's
@@ -57,8 +57,10 @@ def scatter(info, pipelines, out):
     ax.scatter([], [], s=30, facecolor="none", edgecolor=INK, label="hollow: input |+...+>")
     ax.legend(frameon=False, fontsize=8, loc="lower right")
     n0 = (info.input_state == "zero").sum(); n1 = (info.input_state == "plus").sum()
+    ns = int((info.method != "density_matrix_exact").sum()) if "method" in info.columns else 0
     fig.text(0.01, 0.035, f"{n0} points on |0>, {n1} on |+>; cases whose ideal output is near uniform "
-             "(noise cannot show) omitted", fontsize=8, color=INK)
+             f"(depolarising noise invisible) omitted. {len(info) - ns} points are exact density-matrix results, "
+             f"{ns} are 4096-shot samples (over 12 active qubits)", fontsize=8, color=INK)
     _stamp(fig, out); fig.tight_layout(rect=(0, 0.06, 1, 1)); fig.savefig(out, dpi=160); plt.close(fig)
 
 
@@ -81,7 +83,8 @@ def agreement(info, out, tie):
     ax.set_yticks(y); ax.set_yticklabels(labels, fontsize=9); ax.invert_yaxis()
     ax.set_xlim(0, 1.0)
     ax.set_xlabel(f"share of within-circuit comparisons the measure gets right "
-                  f"({int(w['n circuits'].iloc[0])} circuit-input cases)", fontsize=9, color=INK)
+                  f"({int(w['n circuits'].iloc[0])} circuit-input cases, {info.pipeline.nunique()} pipelines)",
+                  fontsize=9, color=INK)
     ax.set_title("Which measure predicts the noise model's ranking of pipelines?", fontsize=11, color=INK,
                  loc="left", pad=16)
     style(ax); ax.yaxis.grid(False); ax.xaxis.grid(True, color=GRID, linewidth=0.8)
@@ -99,8 +102,11 @@ def main():
     _, info = load(args.backend, args.max_floor)
     pipelines = [p for p in COLOURS if p in set(info.pipeline) and (args.variants or p not in VARIANTS)]
     FIGURES_DIR.mkdir(exist_ok=True)
-    scatter(info[info.pipeline.isin(pipelines + ["p0_baseline"])], pipelines, FIGURES_DIR / f"noisy_vs_est_{args.backend}.png")
-    agreement(info, FIGURES_DIR / f"measure_agreement_{args.backend}.png", args.tie)
+    # both figures use the same pipeline set (the eight headline pipelines unless --variants): the
+    # variants are near-copies of their parents and would inflate ties in the agreement counts
+    sub = info[info.pipeline.isin(pipelines + ["p0_baseline"])]
+    scatter(sub, pipelines, FIGURES_DIR / f"noisy_vs_est_{args.backend}.png")
+    agreement(sub, FIGURES_DIR / f"measure_agreement_{args.backend}.png", args.tie)
     print("wrote", FIGURES_DIR / f"noisy_vs_est_{args.backend}.png", "and", FIGURES_DIR / f"measure_agreement_{args.backend}.png")
 
 

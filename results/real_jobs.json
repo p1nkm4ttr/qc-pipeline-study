@@ -1,0 +1,25 @@
+[
+  {
+    "job_id": "dboumjk4148s739tlf90",
+    "device": "ibm_marrakesh",
+    "submitted_utc": "2026-11-09T15:48:31+00:00",
+    "n_pubs": 20,
+    "shots": 4096,
+    "circuits": [
+      "trotter_6",
+      "trotter_8",
+      "grover_4",
+      "cdkm_adder_4",
+      "qft_4"
+    ],
+    "pipelines": [
+      "p0_baseline",
+      "p2_zx",
+      "p3_pauli",
+      "p4_mixed"
+    ],
+    "status": "done",
+    "fetched_utc": "2026-11-09T15:59:46+00:00",
+    "usage_seconds": 25
+  }
+]

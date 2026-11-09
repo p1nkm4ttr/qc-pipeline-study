@@ -196,7 +196,9 @@ def fidelity_panels(df, pipelines, out, seeds=None):
     axes[0, 0].set_ylabel("estimated fidelity after mapping", fontsize=9, color=INK)
     axes[0, -1].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     if band is not None:
-        swept = ", ".join(LABELS.get(p, p) for p in pipelines if p in set(seeds.pipeline))
+        # the baseline line is drawn from the seed means too, so it belongs in this list
+        swept = ", ".join(LABELS.get(p, "P0 baseline") for p in ["p0_baseline"] + pipelines
+                          if p in set(seeds.pipeline))
         fig.text(0.01, 0.01, f"for {swept}:\nline = mean and shading = min to max over "
                  f"{seeds.seed.nunique()} routing seeds; other lines are the single-seed grid",
                  va="bottom", fontsize=8, color=INK)
@@ -239,6 +241,13 @@ def main():
     rt = ratios(df)
     if rt.empty:
         raise SystemExit("nothing to plot: no circuit has an ok p0_baseline row")
+    # every figure draws from the rows ratios() accepted (baseline present, circuit hash matching the
+    # baseline's), so a stale pipeline row left by a scoped resume cannot reach the fidelity panels either
+    accepted = set(zip(rt.name, rt.pipeline))
+    dropped = [(n, p) for n, p in zip(df.name, df.pipeline) if (n, p) not in accepted]
+    if dropped:
+        print(f"{len(dropped)} rows excluded from all figures (no baseline or stale hash): {dropped[:6]}")
+    df = df[[(n, p) in accepted for n, p in zip(df.name, df.pipeline)]]
     backends = sorted(df.backend.unique()) if "backend" in df.columns else ["unknown"]
     assert len(backends) == 1, f"one backend per results file, got {backends}"
     be = backends[0]
@@ -250,11 +259,13 @@ def main():
         if sb != {be}:
             raise SystemExit(f"{seed_path} holds routing data for backend {sb}, results are for {be}; "
                              "pass the matching --seeds file or none")
-        # only the (circuit, pipeline) pairs that are in the results being plotted
-        pairs = set(zip(df.name, df.pipeline))
-        seeds = seeds[[(n, p) in pairs for n, p in zip(seeds.name, seeds.pipeline)]]
+        # only the (circuit, pipeline) pairs that ratios() accepted: baseline present and hashes matching
+        seeds = seeds[[(n, p) in accepted for n, p in zip(seeds.name, seeds.pipeline)]]
         if "circuit_hash" in seeds.columns and "circuit_hash" in df.columns:
-            cur = df[df.circuit_hash.astype(str).str.len() > 0].drop_duplicates("name").set_index("name").circuit_hash
+            # the baseline row's hash is the reference, as in ratios(); the first row for a circuit
+            # may be a stale pipeline row left behind by a scoped resume
+            cur = df[(df.pipeline == "p0_baseline") & (df.circuit_hash.astype(str).str.len() > 0)]
+            cur = cur.drop_duplicates("name").set_index("name").circuit_hash
             is_stale = seeds.name.map(cur).notna() & (seeds.name.map(cur) != seeds.circuit_hash)
             if is_stale.any():
                 print(f"WARNING: routing seeds for {sorted(seeds[is_stale].name.unique())} were made from older "

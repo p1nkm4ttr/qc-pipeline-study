@@ -88,25 +88,24 @@ def manifest() -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def grid(backend: str) -> pd.DataFrame:
-    path = RESULTS_DIR / ("results.csv" if backend == FAKE_BACKEND_NAME else f"results_{backend}.csv")
-    df = pd.read_csv(path)
-    return df[df.status == "ok"].copy()
+def _read_csv(path: str, mtime: float) -> pd.DataFrame:
+    # mtime is part of the cache key, so a CSV rewritten by a script is picked up without a restart
+    return pd.read_csv(path)
 
 
-@st.cache_data(show_spinner=False)
-def noisy_grid(backend: str) -> pd.DataFrame | None:
-    path = RESULTS_DIR / ("noisy.csv" if backend == FAKE_BACKEND_NAME else f"noisy_{backend}.csv")
-    if not path.exists():
-        return None
-    df = pd.read_csv(path)
-    return df[df.status == "ok"].copy()
-
-
-@st.cache_data(show_spinner=False)
 def csv(name: str) -> pd.DataFrame | None:
     path = RESULTS_DIR / name
-    return pd.read_csv(path) if path.exists() else None
+    return _read_csv(str(path), path.stat().st_mtime) if path.exists() else None
+
+
+def grid(backend: str) -> pd.DataFrame:
+    df = csv("results.csv" if backend == FAKE_BACKEND_NAME else f"results_{backend}.csv")
+    return df[df.status == "ok"].copy()
+
+
+def noisy_grid(backend: str) -> pd.DataFrame | None:
+    df = csv("noisy.csv" if backend == FAKE_BACKEND_NAME else f"noisy_{backend}.csv")
+    return None if df is None else df[df.status == "ok"].copy()
 
 
 def figure(stem: str, backend: str) -> Path | None:
@@ -349,9 +348,9 @@ def page_explore():
             f"after optimisation: {'same unitary' if r['correct_pre'] else 'DIFFERENT'}\n\n"
             f"after mapping: {'same unitary' if r['correct_map'] else 'DIFFERENT'}")
     n = results[chosen[0]]["original"].num_qubits
-    st.caption(f"Checked against the original circuit: full unitary comparison up to 10 qubits, four random "
-               f"input states above that. This circuit has {n} qubits. After mapping the check undoes the "
-               f"layout permutation and ignores idle physical qubits.")
+    st.caption(f"Checked against the original circuit. Before mapping: full unitary comparison up to 10 qubits, "
+               f"four random input states above that. After mapping: always four random input states, with the "
+               f"layout permutation undone and idle physical qubits ignored. This circuit has {n} qubits.")
 
     # measures
     st.subheader("Measures")
@@ -421,8 +420,11 @@ def page_explore():
                        "(exact density matrix, a few seconds each)", value=False)
     if want:
         inputs = st.multiselect("Input states", ["zero", "plus"], default=["plus"],
-                                help="|0...0> and |+...+>. On some circuits |0> gives a near-deterministic "
-                                     "output that cannot show noise (QFT); the floor column says when.")
+                                help="|0...0> and |+...+>. On some circuits one input gives a uniform ideal "
+                                     "output (QFT on |0>). Depolarising noise is then invisible, since a fully "
+                                     "depolarised output would score fidelity 1; only noise that pushes the output "
+                                     "away from uniform shows. The floor column says when; rows with a floor above "
+                                     "0.5 are left out of the RQ4 analysis for that reason.")
         rows = []
         for p in chosen:
             if p in too_big:
@@ -441,7 +443,9 @@ def page_explore():
                          hide_index=True, width="stretch")
             st.caption("Noisy fidelity = Hellinger fidelity between the noisy and ideal output distributions, "
                        "measured on the logical qubits' final positions only. Floor = what a fully depolarised "
-                       "circuit would score on this input; a floor near 1 means the input cannot show noise.")
+                       "circuit would score on this input; a floor near 1 means depolarising noise is invisible "
+                       "here (only noise that moves the output off uniform shows), so such rows are left out of "
+                       "the RQ4 analysis.")
 
 
 def page_results():
@@ -450,8 +454,21 @@ def page_results():
     df = grid(backend)
     base = df[df.pipeline == BASELINE].set_index("name")
     cands = [p for p in CANDIDATES if p != BASELINE]
-    st.markdown(f"{df.name.nunique()} circuits x {df.pipeline.nunique()} pipelines, all rows correct before and "
-                f"after mapping, mapped on {backend}.")
+    raw = csv("results.csv" if backend == FAKE_BACKEND_NAME else f"results_{backend}.csv")
+    status = raw.status.astype(str)
+    errored = raw[~status.isin(["ok", "incorrect"])]
+    incorrect = raw[status == "incorrect"]
+    # a blank flag means the check did not run (for example a --no-map grid), not that it passed
+    unchecked = raw[(status == "ok") & (raw.correct_pre.isna() | raw.correct_map.isna())]
+    line = f"{df.name.nunique()} circuits x {df.pipeline.nunique()} pipelines, mapped on {backend}: "
+    if errored.empty and incorrect.empty and unchecked.empty:
+        st.markdown(line + f"all {len(raw)} rows ran and passed the correctness check before and after mapping.")
+    else:
+        pairs = lambda d: sorted(set(zip(d.name, d.pipeline)))[:8]  # noqa: E731
+        st.warning(line + f"{len(df)} of {len(raw)} rows ok. "
+                   + (f"{len(errored)} did not finish: {pairs(errored)}. " if len(errored) else "")
+                   + (f"{len(incorrect)} failed the correctness check: {pairs(incorrect)}. " if len(incorrect) else "")
+                   + (f"{len(unchecked)} were never checked after mapping: {pairs(unchecked)}." if len(unchecked) else ""))
 
     st.subheader("Headline: pipeline against baseline, after mapping")
     rows = []
@@ -530,10 +547,60 @@ def page_recommend():
     st.title("Recommend a pipeline")
     backend = st.selectbox("Chip", BACKENDS, index=0)
     st.markdown(
-        "**What we tell a user:** use **P4 (ZX phase teleportation, then tket)**. On tiny circuits "
-        "(at most 60 gates in the common basis) **greedy Pauli** gains 0.01 to 0.05 estimated fidelity over it. "
-        "Nothing we fitted on five families predicts the sixth better than that rule, and under the noise model "
-        "even the rule loses to plain P4. The negative result is the result.")
+        "**What we tell a user:** use **P4 (ZX phase teleportation, then tket)** as the default. "
+        "Judged leave-one-family-out on mean regret and hit rate, no rule we fitted beats always picking P4 "
+        "by more than a few thousandths of fidelity on either chip, and which one is ahead flips with the target "
+        "and the chip. The negative result is the result.")
+    rec_all = csv(f"rq5_recommender_{backend}.csv")
+    if rec_all is not None:
+        keep = rec_all[rec_all.method.str.contains("always p4|hand rule|size rule", regex=True)]
+        if len(keep):
+            best = keep.groupby("target")["mean regret"].min()
+            scales = {"fidelity targets (absolute regret)": ["est_fidelity", "noisy_fidelity"],
+                      "two-qubit gates (fraction over the best)": ["two_qubit_gates"]}
+            lines = []
+            for label, ts in scales.items():
+                parts = []
+                for m in ("always p4", "hand rule", "size rule"):
+                    row = keep[keep.method.str.startswith(m)].set_index("target")["mean regret"]
+                    gap = (row - best).dropna()
+                    gap = gap[gap.index.isin(ts)]
+                    if len(gap):
+                        parts.append((m, gap.max(), gap.idxmax().replace("_", " ")))
+                if parts:
+                    parts.sort(key=lambda x: x[1])
+                    lines.append(f"on the {label}: " + "; ".join(
+                        f"**{m}** {g:.4f}" + (f" (on {t})" if len(ts) > 1 else "") for m, g, t in parts))
+            if lines:
+                st.markdown(f"On {backend}, each method's largest shortfall in mean regret against the best of "
+                            "these three, " + "; ".join(lines) + ". The two scales are not comparable with each other.")
+            tbl = keep.pivot(index="method", columns="target", values=["mean regret", "accuracy"])
+            tbl.columns = [f"{'regret' if a == 'mean regret' else 'hit'}: "
+                           + {"est_fidelity": "est. F", "noisy_fidelity": "noisy F",
+                              "two_qubit_gates": "2q"}.get(b, b) for a, b in tbl.columns]
+            order = {"est. F": 0, "noisy F": 1, "2q": 2}
+            tbl = tbl[sorted(tbl.columns, key=lambda c: (order.get(c.split(": ")[1], 9), c.startswith("hit")))]
+            st.markdown(f"**The three honest contenders on {backend}, leave-one-family-out** "
+                        "(regret = fidelity or fraction given up against the best pipeline, lower is better; "
+                        "hit = share of circuits within tolerance of the best, higher is better):")
+            st.dataframe(tbl.style.format({c: ("{:.4f}" if c.startswith("regret") else "{:.0%}") for c in tbl.columns}),
+                         width="stretch")
+            st.caption("The hand rule's 60-gate threshold was read off the Guadalupe grid, so it is not held out; "
+                       "the size rule is fitted inside each fold.")
+    df = grid(backend)
+    tiny = df[(df.pipeline == BASELINE) & (df.pre_total_gates <= 60)].name
+    gaps = []
+    for name in tiny:
+        d = df[df.name == name].set_index("pipeline").map_est_fidelity
+        if "p3_pauli" in d and "p4_mixed" in d:
+            gaps.append((name, d["p3_pauli"] - d["p4_mixed"]))
+    if gaps:
+        wins = sum(g > 0 for _, g in gaps)
+        worst = min(gaps, key=lambda x: x[1])
+        best = max(gaps, key=lambda x: x[1])
+        st.markdown(f"**The tiny-circuit rule on {backend}:** greedy Pauli beats P4 on estimated fidelity on "
+                    f"{wins} of the {len(gaps)} circuits with at most 60 gates (best {best[1]:+.3f} on {best[0]}, "
+                    f"worst {worst[1]:+.3f} on {worst[0]}). Switch chips to see it change.")
     c1, c2 = st.columns(2)
     for col, stem in zip((c1, c2), ("win_matrix", "recommender")):
         p = figure(stem, backend)
@@ -563,9 +630,11 @@ def page_recommend():
             r = rec[rec.target == target].drop(columns=["target"]).sort_values("mean regret")
             st.dataframe(r.style.format({"accuracy": "{:.0%}", "mean regret": "{:.4f}", "max regret": "{:.4f}",
                                          "n": "{:.0f}"}), hide_index=True, width="stretch")
-            st.caption("Each method is fitted on five families and scored on the sixth, over all six folds. "
-                       "Accuracy = share of circuits where the chosen pipeline is within tolerance of the best. "
-                       "The hand rule's threshold was read off the full grid, so it is not held out.")
+            st.caption("Each method is fitted on five families and scored on the sixth, over all six folds, except "
+                       "the family table, which is scored leave-one-circuit-out inside the family (it answers "
+                       "\"does knowing the family help?\", a different question). Accuracy = share of circuits "
+                       "where the chosen pipeline is within tolerance of the best. The hand rule's threshold was "
+                       "read off the full grid, so it is not held out.")
         elif rec is not None:
             st.caption("The leave-one-family-out comparison was run for estimated fidelity, noisy fidelity and "
                        "two-qubit gates only.")
@@ -579,6 +648,10 @@ def page_recommend():
         gates = int(pre.pre_total_gates.iloc[0])
         pick = "p3_pauli" if gates <= 60 else "p4_mixed"
         d = df[(df.name == name) & df.pipeline.isin(CANDIDATES)].set_index("pipeline")
+        if pick not in d.index or d.empty or not d.map_est_fidelity.notna().any():
+            st.warning(f"{name}: the grid has no mapped, ok row for {LABELS[pick]} to compare (a --no-map grid has "
+                       "no estimated fidelity at all).")
+            return
         best = d.map_est_fidelity.idxmax()
         st.markdown(f"**{name}** has {gates} gates in the common basis, so the rule says **{LABELS[pick]}**. "
                     f"On the grid its estimated fidelity after mapping is **{d.loc[pick, 'map_est_fidelity']:.3f}**; "

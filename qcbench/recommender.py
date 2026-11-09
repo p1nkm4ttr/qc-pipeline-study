@@ -69,19 +69,82 @@ TARGETS = {
 
 # --- values and regret -------------------------------------------------------
 
+def current_rows(df: pd.DataFrame, hashes: dict[str, str] | None = None, dropped: dict | None = None) -> pd.DataFrame:
+    """Drop rows made from another revision of a benchmark circuit than the
+    reference: `hashes` (circuit -> hash of the CURRENT benchmark file, what
+    the scripts pass) or, without it, the first p0_baseline row's hash in the
+    frame. Stale rows a scoped resume left behind must not enter a comparison
+    (same rule as scripts/summarise.py ratios()). `dropped` collects
+    {circuit: reason} for circuits that lost rows."""
+    if "circuit_hash" not in df.columns:
+        return df
+    if hashes is not None:
+        unknown = ~df.name.isin(hashes)
+        if unknown.any():
+            if dropped is not None:
+                for name, k in df[unknown].groupby("name").size().items():
+                    dropped[name] = f"{k} rows for a circuit that is not in the current benchmark set"
+            df = df[~unknown]
+        ref = df.name.map(hashes)
+    else:
+        base = df[df.pipeline == "p0_baseline"].drop_duplicates("name").set_index("name").circuit_hash.astype(str)
+        ref = df.name.map(base)
+    own = df.circuit_hash.astype(str)
+    ok = ref.isna() | (own.str.len() == 0) | (ref.str.len() == 0) | (own == ref)
+    if dropped is not None and not ok.all():
+        for name, k in df[~ok].groupby("name").size().items():
+            dropped[name] = f"{k} rows from an older benchmark file"
+    return df[ok]
+
+
 def value_table(grid: pd.DataFrame, target: Target, noisy: pd.DataFrame | None = None,
-                candidates=CANDIDATES, max_floor: float = 0.5) -> pd.DataFrame:
+                candidates=CANDIDATES, max_floor: float = 0.5, dropped: dict | None = None,
+                hashes: dict[str, str] | None = None) -> pd.DataFrame:
     """circuits x candidates table of the target's value. Circuits missing a
-    candidate are dropped (the caller prints them if it cares)."""
+    candidate are dropped (the caller prints them if it cares); a candidate
+    with NO rows at all is an error, since the comparison is defined over all
+    of them. For the noisy target a circuit also needs, on every input it is
+    scored on, the SAME simulation method for every candidate (an exact row
+    against a sampled one is partly a measurement difference) and the same
+    set of informative inputs for every candidate (a pipeline with only its
+    |0> row left would be scored on a different question). `dropped`, if
+    given, collects {circuit: reason} for the caller to print; `hashes`
+    (circuit -> current benchmark hash) is the reference for stale rows."""
     if target.source == "noisy":
         if noisy is None:
             raise ValueError("noisy targets need the noisy grid")
-        d = noisy[(noisy.status == "ok") & noisy.pipeline.isin(candidates) & (noisy.uniform_fidelity <= max_floor)]
+        d = noisy[(noisy.status == "ok") & noisy.pipeline.isin(candidates)]
+        missing = sorted(set(candidates) - set(d.pipeline))
+        if missing:
+            raise ValueError(f"no ok noisy rows for candidate(s) {missing}; the comparison needs all of {list(candidates)}")
+        d = current_rows(d, hashes, dropped)
+        d = d[d.uniform_fidelity <= max_floor]
+        keep = []
+        for name, g in d.groupby("name"):
+            inputs = set.intersection(*(set(gp.input_state) for _, gp in g.groupby("pipeline")))
+            g = g[g.input_state.isin(inputs)]
+            if not inputs:
+                if dropped is not None:
+                    dropped[name] = "no input informative for every candidate"
+                continue
+            if "method" in g.columns and (g.groupby("input_state").method.nunique() > 1).any():
+                if dropped is not None:
+                    dropped[name] = "mixed simulation methods: " + ", ".join(sorted(g.method.unique()))
+                continue
+            keep.append(g)
+        d = pd.concat(keep) if keep else d.iloc[0:0]
         t = d.groupby(["name", "pipeline"])[target.column].mean().unstack()
     else:
         d = grid[(grid.status == "ok") & grid.pipeline.isin(candidates)]
+        missing = sorted(set(candidates) - set(d.pipeline))
+        if missing:
+            raise ValueError(f"no ok grid rows for candidate(s) {missing}; the comparison needs all of {list(candidates)}")
+        d = current_rows(d, hashes, dropped)
         t = d.pivot(index="name", columns="pipeline", values=target.column)
-    t = t.reindex(columns=[c for c in candidates if c in t.columns])
+    t = t.reindex(columns=list(candidates))
+    if dropped is not None:
+        for name in t.index[t.isna().any(axis=1)]:
+            dropped.setdefault(name, "missing candidate rows: " + ", ".join(t.columns[t.loc[name].isna()]))
     return t.dropna(axis=0, how="any").astype(float)
 
 
@@ -264,12 +327,16 @@ def evaluate(method_factory, X: pd.DataFrame, R: pd.DataFrame, groups: pd.Series
 
 def family_table_eval(R: pd.DataFrame, groups: pd.Series, tol: float) -> pd.DataFrame:
     """Leave-one-circuit-out within family: recommend the pipeline with the
-    lowest mean regret on the OTHER circuits of the same family."""
+    lowest mean regret on the OTHER circuits of the same family. A circuit
+    that is alone in its family is predicted from all other circuits instead
+    (never from its own row, which would be a perfect leak)."""
     g = groups.loc[R.index]
     rows = []
     for name in R.index:
         others = R[(g == g[name]).to_numpy() & (R.index != name)]
-        p = others.mean().idxmin() if len(others) else R.loc[name].idxmin()
+        if not len(others):
+            others = R[R.index != name]
+        p = others.mean().idxmin()
         r = float(R.loc[name, p])
         rows.append({"name": name, "family": g[name], "chosen": p, "regret": r, "hit": r <= tol})
     return pd.DataFrame(rows).set_index("name")
@@ -291,12 +358,17 @@ def per_family(results: dict[str, pd.DataFrame], what: str = "regret") -> pd.Dat
 
 def family_winners(R: pd.DataFrame, groups: pd.Series, tol: float) -> pd.DataFrame:
     """The win matrix's cells for one target: per family, the pipeline with
-    the lowest mean regret, its mean regret, and the share of the family's
-    circuits on which it is within tol of the best."""
+    the lowest mean regret, its mean regret, the share of the family's
+    circuits on which it is within tol of the best, and 'n tied', the number
+    of candidates whose mean regret is within tol of the lowest. When every
+    candidate ties (T count on QAOA: nobody has a T gate to remove) the
+    winner is 'tie', not whichever column idxmin happens to return first."""
     g = groups.loc[R.index]
     rows = {}
     for fam, d in R.groupby(g.to_numpy()):
-        p = d.mean().idxmin()
-        rows[fam] = {"winner": p, "mean regret": d[p].mean(), "share within tol": (d[p] <= tol).mean(),
-                     "n": len(d)}
+        means = d.mean()
+        p = means.idxmin()
+        tied = int((means <= means.min() + tol).sum())
+        rows[fam] = {"winner": "tie" if tied == len(means) else p, "mean regret": d[p].mean(),
+                     "share within tol": (d[p] <= tol).mean(), "n": len(d), "n tied": tied}
     return pd.DataFrame(rows).T

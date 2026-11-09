@@ -22,3 +22,4 @@ results/*.bak
 
 # local tooling config
 .claude/
+results/*.qpy

@@ -43,8 +43,29 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from qcbench.benchmarks import load_manifest  # noqa: E402
 from qcbench.config import FAKE_BACKEND_NAME, RESULTS_DIR  # noqa: E402
+from run_all import circuit_hash  # noqa: E402
+
+
+def current_only(df: pd.DataFrame, label: str) -> pd.DataFrame:
+    """Keep rows made from the current benchmark files: a noisy fidelity must
+    not be paired with a gate count from another revision of the circuit."""
+    ref = {s.name: circuit_hash(s) for s in load_manifest()}
+    unknown = ~df.name.isin(ref)
+    if unknown.any():
+        print(f"WARNING: {int(unknown.sum())} {label} rows belong to circuits that are not in the current benchmark "
+              f"set and are EXCLUDED: {sorted(df[unknown].name.unique())[:6]}")
+        df = df[~unknown]
+    if "circuit_hash" not in df.columns:
+        return df
+    stale = df.name.map(ref).notna() & (df.circuit_hash.astype(str) != df.name.map(ref).astype(str))
+    if stale.any():
+        print(f"WARNING: {int(stale.sum())} {label} rows were made from an older benchmark file and are EXCLUDED: "
+              f"{sorted(set(zip(df[stale].name, df[stale].pipeline)))[:6]}")
+    return df[~stale]
 
 MEASURES = {  # column -> (label, sign that makes "higher = predicts better")
     "map_total_gates": ("total gates", -1),
@@ -61,8 +82,8 @@ BANDS = [("4q", 4, 4), ("5-6q", 5, 6), ("7-8q", 7, 8), ("10-12q", 10, 12)]
 def load(backend: str, max_floor: float, exact_only: bool = False):
     noisy = RESULTS_DIR / ("noisy.csv" if backend == FAKE_BACKEND_NAME else f"noisy_{backend}.csv")
     grid = RESULTS_DIR / ("results.csv" if backend == FAKE_BACKEND_NAME else f"results_{backend}.csv")
-    nz = pd.read_csv(noisy)
-    g = pd.read_csv(grid)
+    nz = current_only(pd.read_csv(noisy), "noisy")
+    g = current_only(pd.read_csv(grid), "grid")
     g = g[g.status == "ok"][["name", "pipeline", "map_t_count", "map_non_clifford_rz"]]
     bad = nz[nz.status != "ok"]
     if len(bad):
@@ -78,6 +99,11 @@ def load(backend: str, max_floor: float, exact_only: bool = False):
         print(f"WARNING: {len(d)} rows recompiled to a different circuit than the grid row (grid_match false): "
               f"{sorted(set(zip(d.name, d.pipeline)))[:6]}; their T counts below come from the grid row")
     df = nz.merge(g, on=["name", "pipeline"], how="left")
+    orphan = df.map_t_count.isna()
+    if orphan.any():
+        print(f"WARNING: {int(orphan.sum())} noisy rows have no current grid row for their T count and are EXCLUDED "
+              f"(rerun run_all.py for them): {sorted(set(zip(df[orphan].name, df[orphan].pipeline)))[:6]}")
+        df = df[~orphan]
     print(f"{noisy.name}: {len(df)} ok rows, {df.name.nunique()} circuits, {df.pipeline.nunique()} pipelines, "
           f"inputs {sorted(df.input_state.unique())}, methods {df.method.value_counts().to_dict()}")
     info = df[df.uniform_fidelity <= max_floor].copy()
@@ -128,8 +154,8 @@ def within_circuit(info: pd.DataFrame, tie: float, min_pipelines: int = 5) -> pd
             v, f = d[col].to_numpy(float) * sign, d.noisy_fidelity.to_numpy(float)
             for i in range(len(d)):
                 for j in range(i + 1, len(d)):
-                    if abs(f[i] - f[j]) < tie or v[i] == v[j]:
-                        continue
+                    if np.isnan(v[i]) or np.isnan(v[j]) or abs(f[i] - f[j]) < tie or v[i] == v[j]:
+                        continue    # a missing measure is not a disagreement
                     pairs += 1
                     agree += (v[i] - v[j]) * (f[i] - f[j]) > 0
         out[label] = {"mean rho within circuit": np.mean(rhos) if rhos else np.nan,

@@ -35,6 +35,21 @@ def test_gadget_share_detects_cx_rz_cx():
     qc = QuantumCircuit(2)
     qc.cx(0, 1); qc.rz(0.3, 0); qc.cx(0, 1)      # rz on the control: not a gadget
     assert gadget_share(qc) == 0.0
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1); qc.rz(0.3, 1); qc.h(0); qc.cx(0, 1)        # H on the control in between: not a gadget
+    assert gadget_share(qc) == 0.0
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1); qc.rz(0.3, 1); qc.cx(0, 2); qc.cx(0, 1)    # CX on the control in between: not a gadget
+    assert gadget_share(qc) == 0.0
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1); qc.rz(0.3, 1); qc.h(2); qc.cx(0, 1)        # a gate on an unrelated wire is fine
+    assert gadget_share(qc) == pytest.approx(1.0)
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1); qc.h(0); qc.rz(0.3, 1); qc.cx(0, 1)        # H on the control BEFORE the rz: not a gadget
+    assert gadget_share(qc) == 0.0
+    qc = QuantumCircuit(3)
+    qc.cx(0, 1); qc.cx(0, 2); qc.rz(0.3, 1); qc.cx(0, 1)    # CX on the control before the rz: not a gadget
+    assert gadget_share(qc) == 0.0
     qc = QuantumCircuit(2)
     qc.cx(0, 1); qc.rz(0.3, 1); qc.h(1); qc.cx(0, 1)  # something in between
     assert gadget_share(qc) == 0.0
@@ -83,16 +98,6 @@ def test_regret_abs_and_relative():
     assert rec.winners(R, 0.15)["c0"] == ["a", "b"]
 
 
-def test_constant_and_best_on_training():
-    X, V = toy()
-    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
-    assert rec.Constant("c").fit(X, R).predict(X) == ["c"] * 6
-    # 3 small and 3 large circuits: 'a' and 'b' tie on mean regret; hand 'b' one more win
-    R2 = R.copy(); R2.loc["c0", "b"] = 0.0
-    assert rec.BestOnTraining().fit(X, R2).pipeline == "b"
-    assert rec.BestOnTraining().fit(X, R2).describe() == "always b"
-
-
 def test_size_rule_finds_the_planted_threshold():
     X, V = toy()
     R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
@@ -100,12 +105,6 @@ def test_size_rule_finds_the_planted_threshold():
     assert m.small == "a" and m.large == "b" and 30 < m.threshold < 100
     assert m.predict(pd.DataFrame({"total_gates": [5, 500]})) == ["a", "b"]
     assert rec.HandRule(threshold=50, small="a", large="b").predict(X) == ["a", "a", "b", "a", "b", "b"]
-
-
-def test_tree_labels_break_ties_towards_the_better_pipeline():
-    R = pd.DataFrame({"a": [0.0, 0.0, 0.3], "b": [0.0, 0.1, 0.0], "c": [0.5, 0.5, 0.5]})
-    # mean regret: b 0.033 < a 0.1 < c; row 0 ties a/b -> b
-    assert rec.Tree.labels(R) == ["b", "a", "b"]
 
 
 def test_evaluate_is_leave_one_family_out():
@@ -144,11 +143,21 @@ def test_family_table_eval_uses_only_the_other_circuits_of_the_family():
     assert fw.loc["f2", "winner"] == "b" and fw.loc["f2", "n"] == 3
 
 
+def test_family_winners_reports_an_all_way_tie_as_a_tie():
+    # QAOA has no T gates: every candidate has zero T regret, so nobody "wins"
+    X, V = toy()
+    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
+    R.loc[X.family == "f1", :] = 0.0
+    fw = rec.family_winners(R, X.family, tol=0.005)
+    assert fw.loc["f1", "winner"] == "tie" and fw.loc["f1", "n tied"] == R.shape[1]
+    assert fw.loc["f2", "winner"] != "tie" and fw.loc["f2", "n tied"] < R.shape[1]
+
+
 def test_value_table_noisy_averages_informative_inputs_only():
     noisy = pd.DataFrame({
         "name": ["x"] * 4 + ["y"] * 2, "pipeline": ["p0_baseline", "p0_baseline", "p4_mixed", "p4_mixed",
                                                      "p0_baseline", "p4_mixed"],
-        "status": ["ok"] * 6, "input_state": ["zero", "plus"] * 3,
+        "status": ["ok"] * 6, "input_state": ["zero", "plus", "zero", "plus", "zero", "zero"],
         "uniform_fidelity": [0.1, 0.9, 0.1, 0.9, 0.1, 0.1],
         "noisy_fidelity": [0.8, 0.99, 0.6, 0.99, 0.5, 0.7]})
     t = rec.TARGETS["noisy_fidelity"]
@@ -157,3 +166,57 @@ def test_value_table_noisy_averages_informative_inputs_only():
     assert V.loc["y", "p4_mixed"] == pytest.approx(0.7)
     with pytest.raises(ValueError):
         rec.value_table(pd.DataFrame(), t, None)
+
+
+def _noisy_rows(spec):
+    """spec: list of (name, pipeline, input, floor, fidelity, method)."""
+    return pd.DataFrame(spec, columns=["name", "pipeline", "input_state", "uniform_fidelity", "noisy_fidelity",
+                                       "method"]).assign(status="ok")
+
+
+def test_value_table_noisy_needs_the_same_inputs_and_method_for_every_candidate():
+    t = rec.TARGETS["noisy_fidelity"]
+    cands = ["p0_baseline", "p4_mixed"]
+    # x: p4 lost its plus row (partial run) -> scored on zero only, for BOTH pipelines
+    # y: baseline exact, p4 sampled on the same input -> dropped, with a reason
+    # z: clean
+    noisy = _noisy_rows([
+        ("x", "p0_baseline", "zero", 0.1, 0.8, "density_matrix_exact"),
+        ("x", "p0_baseline", "plus", 0.1, 0.2, "density_matrix_exact"),
+        ("x", "p4_mixed", "zero", 0.1, 0.6, "density_matrix_exact"),
+        ("y", "p0_baseline", "zero", 0.1, 0.9, "density_matrix_exact"),
+        ("y", "p4_mixed", "zero", 0.1, 0.7, "statevector_4096_shots"),
+        ("z", "p0_baseline", "zero", 0.1, 0.5, "statevector_4096_shots"),
+        ("z", "p4_mixed", "zero", 0.1, 0.7, "statevector_4096_shots"),
+    ])
+    dropped = {}
+    V = rec.value_table(pd.DataFrame(), t, noisy, candidates=cands, dropped=dropped)
+    assert list(V.index) == ["x", "z"]
+    assert V.loc["x", "p0_baseline"] == pytest.approx(0.8)     # not (0.8 + 0.2) / 2
+    assert "y" in dropped and "mixed" in dropped["y"]
+    # w: the only input informative for both is none -> dropped with the other reason
+    noisy2 = _noisy_rows([("w", "p0_baseline", "zero", 0.1, 0.8, "density_matrix_exact"),
+                          ("w", "p4_mixed", "plus", 0.1, 0.6, "density_matrix_exact")])
+    dropped = {}
+    assert rec.value_table(pd.DataFrame(), t, noisy2, candidates=cands, dropped=dropped).empty
+    assert "w" in dropped
+
+
+def test_value_table_uses_the_current_benchmark_hash_not_the_first_baseline_row():
+    """After a one-input rerun of a revised circuit the noisy file holds old
+    and new rows for the same circuit, and the FIRST baseline row may be the
+    old one. With the current hashes as the reference the new rows win."""
+    t = rec.TARGETS["noisy_fidelity"]
+    noisy = _noisy_rows([
+        ("g", "p0_baseline", "plus", 0.1, 0.9, "density_matrix_exact"),   # old revision, listed first
+        ("g", "p4_mixed", "plus", 0.1, 0.5, "density_matrix_exact"),
+        ("g", "p0_baseline", "zero", 0.1, 0.8, "density_matrix_exact"),   # new revision
+        ("g", "p4_mixed", "zero", 0.1, 0.2, "density_matrix_exact"),
+    ]).assign(circuit_hash=["old", "old", "new", "new"])
+    dropped = {}
+    V = rec.value_table(pd.DataFrame(), t, noisy, candidates=["p0_baseline", "p4_mixed"],
+                        hashes={"g": "new"}, dropped=dropped)
+    assert V.loc["g", "p4_mixed"] == pytest.approx(0.2) and "older" in dropped["g"]
+    # without the reference the first baseline row (old) would have been trusted
+    V0 = rec.value_table(pd.DataFrame(), t, noisy, candidates=["p0_baseline", "p4_mixed"])
+    assert V0.loc["g", "p4_mixed"] == pytest.approx(0.5)

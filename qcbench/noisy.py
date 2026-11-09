@@ -10,9 +10,11 @@ gate errors on those qubits (relabelled), and run Aer's density-matrix method.
 That gives the EXACT noisy output distribution - no shot sampling - so a
 circuit on up to 12 active qubits takes a couple of seconds and the fidelity
 carries no sampling bias. Readout error is applied afterwards as a classical
-per-qubit flip matrix (FakeGuadalupeV2's readout errors are symmetric), which
-is what sampling measurements through Aer's ReadoutError would do, in
-expectation.
+per-qubit flip matrix, symmetric with the backend's single measure error per
+qubit, which is what sampling measurements through Aer's Target-derived
+ReadoutError would do, in expectation. The calibration snapshot itself has
+two flip rates per qubit (Guadalupe qubit 0: 0.58% for 0->1, 2.14% for 1->0);
+Aer's model, and so ours, uses their average both ways.
 
 Why not 4096 shots as first planned: sampling a wide distribution with 4k
 shots caps the Hellinger fidelity well below 1 even for a perfect circuit
@@ -147,8 +149,10 @@ def reduced_noise_model(backend_name: str, active: tuple[int, ...]) -> NoiseMode
 
 def apply_readout(probs: np.ndarray, active: list[int], backend) -> np.ndarray:
     """Classical readout flips, one symmetric 2x2 stochastic matrix per qubit
-    with the backend's measure error, applied to an exact probability vector
-    (little-endian over the reduced qubits, as Qiskit returns it)."""
+    with the backend target's single measure error (the mean of the device's
+    two flip rates, as Aer's noise model uses it), applied to an exact
+    probability vector (little-endian over the reduced qubits, as Qiskit
+    returns it)."""
     n = len(active)
     p = probs.reshape([2] * n)
     for i, phys in enumerate(active):

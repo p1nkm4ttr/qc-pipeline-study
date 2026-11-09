@@ -54,12 +54,16 @@ def gadget_share(qc: QuantumCircuit) -> float:
             prev = last.get(w)
             if prev is not None and prev[1].operation.name == "cx":
                 pw = tuple(qc.find_bit(q).index for q in prev[1].qubits)
-                if pw[1] == w:
-                    # look ahead on this wire for the next gate
+                # the cx must also be the last gate on the CONTROL wire: a gate on the control
+                # between the cx and this rz breaks the gadget as well
+                ctrl_last = last.get(pw[0])
+                if pw[1] == w and ctrl_last is not None and ctrl_last[0] == prev[0]:
+                    # look ahead: the next gate on EITHER wire of the pair must be the same cx
+                    # (a gate on the control in between breaks the gadget just as one on the target would)
                     for j in range(i + 1, len(data)):
                         nxt = data[j]
                         nw = tuple(qc.find_bit(q).index for q in nxt.qubits)
-                        if w in nw:
+                        if pw[0] in nw or pw[1] in nw:
                             if nxt.operation.name == "cx" and nw == pw:
                                 hits += 1
                             break
