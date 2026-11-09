@@ -30,6 +30,13 @@ from qcbench.config import FAKE_BACKEND_NAME, MAPPING_OPT_LEVEL, SEED
 
 @lru_cache(maxsize=None)
 def get_backend(name: str = FAKE_BACKEND_NAME):
+    """A fake backend by class name (FakeGuadalupeV2, ...) or, for a name
+    starting with 'ibm_', the real device from the saved IBM Quantum account
+    (its target carries the current calibration, so mapping and estimated
+    fidelity work unchanged; the object is cached for the process)."""
+    if name.startswith("ibm_"):
+        from qiskit_ibm_runtime import QiskitRuntimeService
+        return QiskitRuntimeService().backend(name)
     from qiskit_ibm_runtime import fake_provider
     return getattr(fake_provider, name)()
 
