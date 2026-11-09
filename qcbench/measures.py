@@ -19,7 +19,18 @@ import math
 
 from qiskit import QuantumCircuit
 
+import warnings
+
 _TOL = 1e-9
+_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_missing(backend, name: str, qargs) -> None:
+    key = (getattr(backend, "name", str(backend)), name)
+    if key not in _WARNED:
+        _WARNED.add(key)
+        warnings.warn(f"{key[0]}: no error rate for {name} on {qargs}; counted as error-free "
+                      f"(estimated fidelity may be inflated)", stacklevel=3)
 
 
 def estimated_fidelity(mapped: QuantumCircuit, backend, include_readout: bool = True) -> float:
@@ -38,6 +49,8 @@ def estimated_fidelity(mapped: QuantumCircuit, backend, include_readout: bool = 
         err = getattr(props, "error", None)
         if err is not None:
             fid *= 1.0 - err
+        else:
+            _warn_missing(backend, name, qargs)
     if include_readout and "measure" in target:
         layout = getattr(mapped, "layout", None)
         if layout is not None:
@@ -49,6 +62,8 @@ def estimated_fidelity(mapped: QuantumCircuit, backend, include_readout: bool = 
             err = getattr(props, "error", None)
             if err is not None:
                 fid *= 1.0 - err
+            else:
+                _warn_missing(backend, "measure", (p,))
     return fid
 
 

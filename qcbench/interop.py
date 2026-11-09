@@ -13,6 +13,10 @@ PennyLane
 tket
   * tk_to_qiskit drops the implicit wire permutation unless
     replace_implicit_swaps=True.
+  * Circuits with several quantum registers (MQT's adders: a, b, cin, cout;
+    Grover: q, flag) come back from tket with the registers in a different
+    order, so even a no-op round-trip fails the correctness check. Flatten
+    to one register before converting.
 """
 
 from __future__ import annotations
@@ -40,9 +44,18 @@ def tape_to_qiskit(tape, n_qubits: int) -> QuantumCircuit:
 
 # --- tket --------------------------------------------------------------------
 
+def flatten_registers(qc: QuantumCircuit) -> QuantumCircuit:
+    """Same circuit on a single register, qubit i = qc.qubits[i]."""
+    if len(qc.qregs) <= 1 and not qc.cregs:
+        return qc
+    flat = QuantumCircuit(qc.num_qubits)
+    flat.compose(qc, qubits=list(range(qc.num_qubits)), inplace=True)
+    return flat
+
+
 def qiskit_to_tket(qc: QuantumCircuit):
     from pytket.extensions.qiskit import qiskit_to_tk
-    return qiskit_to_tk(qc)
+    return qiskit_to_tk(flatten_registers(qc))
 
 
 def tket_to_qiskit(tkc) -> QuantumCircuit:

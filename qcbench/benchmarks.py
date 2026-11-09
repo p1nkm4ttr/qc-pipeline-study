@@ -148,7 +148,7 @@ def build_all(out_dir: Path = CIRCUITS_DIR, verbose: bool = True) -> list[Circui
         path = fam_dir / f"{name}.qasm"
         path.write_text(qasm2.dumps(qc))
         spec = CircuitSpec(name, family, qc.num_qubits, source,
-                           str(path.relative_to(out_dir.parent)))
+                           path.relative_to(out_dir.parent).as_posix())
         m = static_measures(qc)
         rows.append({**asdict(spec), **m})
         specs.append(spec)
@@ -156,7 +156,7 @@ def build_all(out_dir: Path = CIRCUITS_DIR, verbose: bool = True) -> list[Circui
             print(f"{name:18s} {family:11s} nq={qc.num_qubits:2d} "
                   f"gates={m['total_gates']:6d} 2q={m['two_qubit_gates']:5d} "
                   f"depth={m['depth']:5d} T={m['t_count']:4d} nonCliff={m['non_clifford_rz']:4d}")
-    with open(MANIFEST, "w", newline="") as f:
+    with open(out_dir / MANIFEST.name, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)

@@ -9,13 +9,12 @@ Two cases:
 
 * Transpiled onto a backend (wider circuit with a .layout): the logical
   qubits start on the initial-layout physical wires and, after routing, end
-  on the final-layout wires. We simulate statevectors on the full backend
-  width (cheap for the 16-27 qubit fake backends) and apply both
-  permutations by hand. Building the full operator of a 16-qubit circuit
-  would need a 65536 x 65536 matrix, so that route is never used here.
-
-TODO: for a 127-qubit backend confirmation run, first reduce the mapped
-circuit to its touched physical qubits before simulating.
+  on the final-layout wires. The mapped circuit is first cut down to the
+  physical wires it actually touches (a 12-qubit circuit routed on a 27- or
+  127-qubit chip uses maybe 15 of them), then statevectors are simulated on
+  that width and both permutations applied by hand. Building the full
+  operator of a 16-qubit circuit would need a 65536 x 65536 matrix, so that
+  route is never used here.
 """
 
 from __future__ import annotations
@@ -65,6 +64,19 @@ def _layouts(candidate: QuantumCircuit, n: int) -> tuple[list[int], list[int]]:
     return list(initial[:n]), list(final[:n])
 
 
+def _reduce_to_active(candidate: QuantumCircuit, initial: list[int], final: list[int]):
+    """Drop physical wires no instruction touches and that hold no logical
+    qubit. Returns (reduced circuit, initial, final) with wires renumbered."""
+    active = {candidate.find_bit(q).index for ins in candidate.data for q in ins.qubits}
+    active |= set(initial) | set(final)
+    order = sorted(active)
+    new = {p: i for i, p in enumerate(order)}
+    qc = QuantumCircuit(len(order))
+    for ins in candidate.data:
+        qc.append(ins.operation, [new[candidate.find_bit(q).index] for q in ins.qubits])
+    return qc, [new[p] for p in initial], [new[p] for p in final]
+
+
 def equivalent(original: QuantumCircuit, candidate: QuantumCircuit,
                n_random_states: int = DEFAULT_RANDOM_STATES, seed: int = 0) -> bool:
     """True if `candidate` implements the same unitary as `original`
@@ -78,6 +90,9 @@ def equivalent(original: QuantumCircuit, candidate: QuantumCircuit,
         return Operator(original).equiv(Operator(candidate), atol=ATOL)
 
     initial, final = _layouts(candidate, n)
+    if m > n:
+        candidate, initial, final = _reduce_to_active(candidate, initial, final)
+        m = candidate.num_qubits
     rng = np.random.default_rng(seed)
     for _ in range(n_random_states):
         psi = _random_state(n, rng)

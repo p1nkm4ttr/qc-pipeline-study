@@ -1,0 +1,159 @@
+"""Checks for the recommender path (qcbench/features.py, qcbench/recommender.py):
+features mean what their docstring says, regret is computed the right way
+round, leave-one-family-out never sees the held-out family, and the rule
+fitters find the rule planted in a toy table.
+
+    .venv/Scripts/python.exe -m pytest tests/test_recommender.py -q
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from qiskit import QuantumCircuit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from qcbench.features import FEATURES, circuit_features, gadget_share  # noqa: E402
+from qcbench import recommender as rec  # noqa: E402
+
+
+def gadget(n_blocks: int = 3) -> QuantumCircuit:
+    qc = QuantumCircuit(2)
+    for _ in range(n_blocks):
+        qc.cx(0, 1); qc.rz(0.3, 1); qc.cx(0, 1)
+    return qc
+
+
+def test_gadget_share_detects_cx_rz_cx():
+    assert gadget_share(gadget()) == pytest.approx(1.0)
+    qc = QuantumCircuit(2)
+    qc.cx(0, 1); qc.rz(0.3, 0); qc.cx(0, 1)      # rz on the control: not a gadget
+    assert gadget_share(qc) == 0.0
+    qc = QuantumCircuit(2)
+    qc.cx(0, 1); qc.rz(0.3, 1); qc.h(1); qc.cx(0, 1)  # something in between
+    assert gadget_share(qc) == 0.0
+    assert gadget_share(QuantumCircuit(2)) == 0.0
+
+
+def test_features_on_a_known_circuit():
+    qc = QuantumCircuit(3)
+    qc.h(0); qc.cx(0, 1); qc.cx(1, 2); qc.cx(0, 1)
+    qc.rz(math.pi / 4, 0); qc.rz(math.pi / 4, 1); qc.rz(0.123, 2)
+    f = circuit_features(qc)
+    assert list(f) == FEATURES
+    assert f["n_qubits"] == 3 and f["total_gates"] == 7 and f["two_qubit_gates"] == 3
+    assert f["t_count"] == 2 and f["non_clifford_rz"] == 1
+    assert f["n_pairs"] == 2 and f["pair_density"] == pytest.approx(2 / 3)
+    assert f["cx_per_pair"] == pytest.approx(1.5)
+    assert f["distinct_rz_angles"] == 2 and f["rz_repeat_share"] == pytest.approx(1 / 3)
+    assert f["two_qubit_share"] == pytest.approx(3 / 7) and f["t_share"] == pytest.approx(2 / 7)
+
+
+def toy():
+    """Six circuits, two families, three candidates. 'a' wins the small
+    circuits (gates <= 50) by 0.1, 'b' wins the large ones by 0.1, 'c' is
+    always 0.2 behind. Values are fidelities."""
+    X = pd.DataFrame({"family": ["f1", "f1", "f1", "f2", "f2", "f2"],
+                      "total_gates": [10, 30, 100, 20, 200, 300]},
+                     index=[f"c{i}" for i in range(6)])
+    small = X.total_gates <= 50
+    V = pd.DataFrame({"a": np.where(small, 0.9, 0.8), "b": np.where(small, 0.8, 0.9),
+                      "c": 0.7}, index=X.index)
+    return X, V
+
+
+def test_regret_abs_and_relative():
+    X, V = toy()
+    t = rec.Target("f", "x", True, False, 0.005)
+    R = rec.regret_table(V, t)
+    assert (R.min(axis=1) == 0).all() and (R >= 0).all().all()
+    assert R.loc["c0", "b"] == pytest.approx(0.1) and R.loc["c0", "c"] == pytest.approx(0.2)
+    counts = pd.DataFrame({"a": [10, 0], "b": [12, 3]}, index=["x", "y"])
+    t2 = rec.Target("g", "x", False, True, 0.02)
+    R2 = rec.regret_table(counts, t2)
+    assert R2.loc["x", "b"] == pytest.approx(0.2)        # 2 extra on a best of 10
+    assert R2.loc["y", "b"] == pytest.approx(3.0)        # best is 0: divide by max(best, 1)
+    assert rec.winners(R, 0.005)["c0"] == ["a"]
+    assert rec.winners(R, 0.15)["c0"] == ["a", "b"]
+
+
+def test_constant_and_best_on_training():
+    X, V = toy()
+    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
+    assert rec.Constant("c").fit(X, R).predict(X) == ["c"] * 6
+    # 3 small and 3 large circuits: 'a' and 'b' tie on mean regret; hand 'b' one more win
+    R2 = R.copy(); R2.loc["c0", "b"] = 0.0
+    assert rec.BestOnTraining().fit(X, R2).pipeline == "b"
+    assert rec.BestOnTraining().fit(X, R2).describe() == "always b"
+
+
+def test_size_rule_finds_the_planted_threshold():
+    X, V = toy()
+    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
+    m = rec.SizeRule().fit(X, R)
+    assert m.small == "a" and m.large == "b" and 30 < m.threshold < 100
+    assert m.predict(pd.DataFrame({"total_gates": [5, 500]})) == ["a", "b"]
+    assert rec.HandRule(threshold=50, small="a", large="b").predict(X) == ["a", "a", "b", "a", "b", "b"]
+
+
+def test_tree_labels_break_ties_towards_the_better_pipeline():
+    R = pd.DataFrame({"a": [0.0, 0.0, 0.3], "b": [0.0, 0.1, 0.0], "c": [0.5, 0.5, 0.5]})
+    # mean regret: b 0.033 < a 0.1 < c; row 0 ties a/b -> b
+    assert rec.Tree.labels(R) == ["b", "a", "b"]
+
+
+def test_evaluate_is_leave_one_family_out():
+    X, V = toy()
+    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
+    seen = []
+
+    class Spy(rec.Constant):
+        def __init__(self):
+            super().__init__("a")
+
+        def fit(self, Xtr, Rtr):
+            seen.append((set(X.loc[Xtr.index].family), set(Xtr.index)))
+            return self
+
+    res = rec.evaluate(Spy, X, R, X.family, tol=0.005)
+    assert len(res) == 6 and set(res.family) == {"f1", "f2"}
+    assert len(seen) == 2
+    for fams, names in seen:
+        assert len(fams) == 1                              # trained on exactly one family
+        held_out = set(res[~res.family.isin(fams)].index)
+        assert held_out.isdisjoint(names)                  # never saw the held-out circuits
+    assert res.regret.sum() == pytest.approx(0.3)          # 'a' loses 0.1 on each of the 3 large circuits
+    assert res.hit.sum() == 3
+
+
+def test_family_table_eval_uses_only_the_other_circuits_of_the_family():
+    X, V = toy()
+    R = rec.regret_table(V, rec.TARGETS["est_fidelity"])
+    res = rec.family_table_eval(R, X.family, tol=0.005)
+    # f1 = {c0 small, c1 small, c2 large}: c2 is predicted from two small circuits -> 'a', regret 0.1
+    assert res.loc["c2", "chosen"] == "a" and res.loc["c2", "regret"] == pytest.approx(0.1)
+    # f2 = {c3 small, c4 large, c5 large}: c3 predicted from two large -> 'b'
+    assert res.loc["c3", "chosen"] == "b"
+    fw = rec.family_winners(R, X.family, tol=0.005)
+    assert fw.loc["f2", "winner"] == "b" and fw.loc["f2", "n"] == 3
+
+
+def test_value_table_noisy_averages_informative_inputs_only():
+    noisy = pd.DataFrame({
+        "name": ["x"] * 4 + ["y"] * 2, "pipeline": ["p0_baseline", "p0_baseline", "p4_mixed", "p4_mixed",
+                                                     "p0_baseline", "p4_mixed"],
+        "status": ["ok"] * 6, "input_state": ["zero", "plus"] * 3,
+        "uniform_fidelity": [0.1, 0.9, 0.1, 0.9, 0.1, 0.1],
+        "noisy_fidelity": [0.8, 0.99, 0.6, 0.99, 0.5, 0.7]})
+    t = rec.TARGETS["noisy_fidelity"]
+    V = rec.value_table(pd.DataFrame(), t, noisy, candidates=["p0_baseline", "p4_mixed"])
+    assert V.loc["x", "p0_baseline"] == pytest.approx(0.8)   # the plus row sits above the floor and is dropped
+    assert V.loc["y", "p4_mixed"] == pytest.approx(0.7)
+    with pytest.raises(ValueError):
+        rec.value_table(pd.DataFrame(), t, None)

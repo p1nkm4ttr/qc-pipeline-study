@@ -18,3 +18,7 @@ slides/
 
 # heavy outputs
 results/*.pkl
+results/*.bak
+
+# local tooling config
+.claude/
