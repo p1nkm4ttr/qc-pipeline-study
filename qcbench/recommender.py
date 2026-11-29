@@ -42,6 +42,7 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor, export_t
 
 from qcbench.config import SEED
 from qcbench.features import FEATURES
+from qcbench.noisy import informative
 
 CANDIDATES = ["p0_baseline", "p1_gatelevel", "p2_zx", "p2_zx_teleport_raw", "p3_pauli", "p4_mixed",
               "ref_qiskit", "ref_tket"]
@@ -107,7 +108,9 @@ def value_table(grid: pd.DataFrame, target: Target, noisy: pd.DataFrame | None =
     scored on, the SAME simulation method for every candidate (an exact row
     against a sampled one is partly a measurement difference) and the same
     set of informative inputs for every candidate (a pipeline with only its
-    |0> row left would be scored on a different question). `dropped`, if
+    |0> row left would be scored on a different question). Which rows are
+    informative is qcbench.noisy.informative: the floor rule, and Trotter
+    on the Neel input instead of |0>. `dropped`, if
     given, collects {circuit: reason} for the caller to print; `hashes`
     (circuit -> current benchmark hash) is the reference for stale rows."""
     if target.source == "noisy":
@@ -118,7 +121,11 @@ def value_table(grid: pd.DataFrame, target: Target, noisy: pd.DataFrame | None =
         if missing:
             raise ValueError(f"no ok noisy rows for candidate(s) {missing}; the comparison needs all of {list(candidates)}")
         d = current_rows(d, hashes, dropped)
-        d = d[d.uniform_fidelity <= max_floor]
+        had_rows = set(d.name)
+        d = informative(d, max_floor)
+        if dropped is not None:
+            for name in sorted(had_rows - set(d.name)):
+                dropped.setdefault(name, "no informative input (every row above the floor, or on an eigenstate input)")
         keep = []
         for name, g in d.groupby("name"):
             inputs = set.intersection(*(set(gp.input_state) for _, gp in g.groupby("pipeline")))

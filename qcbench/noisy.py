@@ -45,6 +45,18 @@ so that family reads near-perfect whatever the circuit (see PLAN.md, 8 Nov).
 `input_state="plus"` prepends a noise-free H on every logical qubit's initial
 physical position (QFT of |+...+> is a single peak). The ideal distribution's
 entropy is returned so this is visible per row.
+
+`input_state="neel"` flips every other logical qubit: |...0101>, logical
+qubits 0, 2, 4, ... set to 1. It is simulated for the Trotter family only
+(FAMILY_INPUTS) and is the input that family is ANALYSED on: |0...0> is an
+eigenstate of the Trotter circuits, so their ideal output on it is the
+all-zeros string and the fidelity is the survival probability of that one
+state. On that input greedy Pauli synthesis scored above the baseline on
+every Trotter circuit of both chips although it has more two-qubit gates;
+on the Neel input, which is not an eigenstate and starts half the qubits
+excited, it does not (PLAN.md, 20 Nov). The |0> Trotter rows stay in the
+files and are left out of the analysis by `informative` (ANALYSIS_EXCLUDED),
+the one place that rule lives.
 """
 
 from __future__ import annotations
@@ -63,8 +75,31 @@ from qcbench.config import SEED, SHOTS
 from qcbench.mapping import get_backend
 
 MAX_DM_QUBITS = 12          # density matrix of 2^(2n) entries: 12 -> 256 MB
-INPUT_STATES = ("zero", "plus")
+INPUT_STATES = ("zero", "plus")                    # simulated for every circuit
+FAMILY_INPUTS = {"trotter": ("neel",)}             # simulated in addition, per family
+ANALYSIS_EXCLUDED = {"trotter": ("zero",)}         # simulated and kept, but not analysed (eigenstate input)
+ALL_INPUT_STATES = INPUT_STATES + tuple(s for extra in FAMILY_INPUTS.values() for s in extra)
+MAX_FLOOR = 0.5
 _SKIP = ("barrier", "measure", "delay")
+
+
+def inputs_for(family: str) -> tuple[str, ...]:
+    """The input states a default grid run simulates for a circuit of `family`."""
+    return INPUT_STATES + FAMILY_INPUTS.get(family, ())
+
+
+def informative(df, max_floor: float = MAX_FLOOR):
+    """The rows of a noisy grid (a DataFrame) that the RQ4 and RQ5 analysis
+    uses. Two rules: the uniform floor is at most `max_floor` (above it the
+    ideal output is too close to uniform for depolarising noise to show: QFT
+    on |0>, adders on |+>), and the input is not listed for the row's family
+    in ANALYSIS_EXCLUDED (Trotter on |0>, see the module docstring). A Trotter
+    circuit without Neel rows therefore has no informative row and drops out
+    of the analysis visibly, instead of being scored on |0> silently."""
+    keep = df.uniform_fidelity <= max_floor
+    for family, inputs in ANALYSIS_EXCLUDED.items():
+        keep &= ~((df.family == family) & df.input_state.isin(inputs))
+    return df[keep]
 
 
 def active_qubits(mapped: QuantumCircuit) -> list[int]:
@@ -105,15 +140,21 @@ def marginal(probs: np.ndarray, qubits: list[int], keep: list[int]) -> np.ndarra
 def prepare_input(mapped: QuantumCircuit, input_state: str) -> QuantumCircuit:
     """Return a copy of `mapped` with the input-state preparation prepended on
     the logical qubits' initial physical positions. 'zero' is a no-op; 'plus'
-    adds an H per logical qubit. H carries no error in the backend noise model
-    (not a native gate), so the preparation is noise-free by construction."""
+    adds an H per logical qubit; 'neel' adds a Y on logical qubits 0, 2, 4, ...
+    (|1> up to a phase). Neither H nor Y is a native gate, so neither carries
+    an error in the backend noise model and the preparation is noise-free by
+    construction. An X would do the same flip but is native and would be
+    charged its gate error."""
     if input_state == "zero":
         return mapped
-    if input_state != "plus":
-        raise ValueError(f"unknown input_state {input_state!r}, expected one of {INPUT_STATES}")
+    if input_state not in ("plus", "neel"):
+        raise ValueError(f"unknown input_state {input_state!r}, expected one of {ALL_INPUT_STATES}")
     prep = QuantumCircuit(mapped.num_qubits)
-    for p in logical_positions(mapped):
-        prep.h(p)
+    positions = logical_positions(mapped)
+    if input_state == "plus":
+        prep.h(positions)
+    else:
+        prep.y(positions[::2])
     out = prep.compose(mapped)
     out._layout = mapped._layout  # keep the mapping information for callers
     return out

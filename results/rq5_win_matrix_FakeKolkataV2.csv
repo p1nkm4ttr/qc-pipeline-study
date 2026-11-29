@@ -10,7 +10,7 @@ clifford_t,noisy_fidelity,ref_qiskit,0.011224773901251567,0.25,4,5
 grover,noisy_fidelity,p4_mixed,0.0009424781172109892,1.0,4,1
 qaoa,noisy_fidelity,p0_baseline,0.0,1.0,3,6
 qft,noisy_fidelity,p1_gatelevel,0.00854088860296833,0.6666666666666666,3,4
-trotter,noisy_fidelity,p3_pauli,0.0031867436601808463,0.75,4,2
+trotter,noisy_fidelity,p4_mixed,0.0001096864373321127,1.0,4,2
 arithmetic,two_qubit_gates,p4_mixed,0.09003084379819344,0.5,6,1
 clifford_t,two_qubit_gates,p4_mixed,0.013708165997322625,0.6,5,1
 grover,two_qubit_gates,p4_mixed,0.01756756756756757,0.75,4,1

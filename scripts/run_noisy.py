@@ -22,6 +22,11 @@ scope are rerun, rows outside scope are kept untouched (same rules as
 run_all.py). The previous file is copied to <out>.bak first.
 
     PYTHONUTF8=1 .venv/Scripts/python.exe -I scripts/run_noisy.py --resume
+
+Inputs: without --inputs every circuit gets |0> and |+>, and the Trotter
+family also the Neel input (every other logical qubit flipped), the one it
+is analysed on since 20 Nov (qcbench.noisy.inputs_for and informative). With
+--inputs exactly the listed ones are run, for every circuit in scope.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ from qcbench.config import FAKE_BACKEND_NAME, RESULTS_DIR, SHOTS  # noqa: E402
 from qcbench.correctness import equivalent  # noqa: E402
 from qcbench.mapping import get_backend, map_to_backend  # noqa: E402
 from qcbench.measures import estimated_fidelity, static_measures  # noqa: E402
-from qcbench.noisy import INPUT_STATES, MAX_DM_QUBITS, noisy_fidelity  # noqa: E402
+from qcbench.noisy import ALL_INPUT_STATES, MAX_DM_QUBITS, inputs_for, noisy_fidelity  # noqa: E402
 from qcbench.pipelines import available, get_pipeline  # noqa: E402
 from run_all import circuit_hash, code_hash, git_hash, normalise  # noqa: E402
 
@@ -146,7 +151,8 @@ def main():
     ap.add_argument("--pipelines", default=",".join(available()))
     ap.add_argument("--families", default=None)
     ap.add_argument("--circuits", default=None, help="comma list; overrides the scope rule")
-    ap.add_argument("--inputs", default=",".join(INPUT_STATES))
+    ap.add_argument("--inputs", default=None,
+                    help=f"comma list from {ALL_INPUT_STATES}; default: zero,plus and neel for the Trotter family")
     ap.add_argument("--backend", default=None)
     ap.add_argument("--max-qubits", type=int, default=8)
     ap.add_argument("--min-base-fidelity", type=float, default=0.1)
@@ -161,10 +167,13 @@ def main():
     out.parent.mkdir(exist_ok=True)
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     code, code_fp = git_hash(), code_hash()
-    inputs = args.inputs.split(",")
-    for s in inputs:
-        if s not in INPUT_STATES:
-            raise SystemExit(f"unknown input state {s!r}; choose from {INPUT_STATES}")
+    forced = args.inputs.split(",") if args.inputs else None
+    for s in forced or []:
+        if s not in ALL_INPUT_STATES:
+            raise SystemExit(f"unknown input state {s!r}; choose from {ALL_INPUT_STATES}")
+
+    def inputs_of(family: str) -> list[str]:
+        return forced if forced is not None else list(inputs_for(family))
 
     gp = grid_path(backend_name)
     grid = pd.read_csv(gp) if gp.exists() else None
@@ -180,14 +189,15 @@ def main():
         skipped = []
     else:
         specs, skipped = select_circuits(specs, grid, args.max_qubits, args.min_base_fidelity)
-    print(f"scope: {len(specs)} circuits x {len(pipelines)} pipelines x inputs {inputs}; "
+    shown = forced if forced is not None else {f: list(inputs_for(f)) for f in sorted({s.family for s, _ in specs})}
+    print(f"scope: {len(specs)} circuits x {len(pipelines)} pipelines x inputs {shown}; "
           f"skipped {[f'{n} (base estF {f:.3f})' if f is not None else n for n, f in skipped]}")
 
     pipe_names = {p.name for p in pipelines}
-    scoped = {s.name for s, _ in specs}
+    scoped = {s.name: s.family for s, _ in specs}
 
     def in_scope(name, pipeline, input_state):
-        return name in scoped and pipeline in pipe_names and input_state in inputs
+        return name in scoped and pipeline in pipe_names and input_state in inputs_of(scoped[name])
 
     kept, done = [], set()
     if args.resume and out.exists():
@@ -207,7 +217,7 @@ def main():
     t_start = time.perf_counter()
     for spec, qc in specs:
         for p in pipelines:
-            todo = [s for s in inputs if (spec.name, p.name, s) not in done]
+            todo = [s for s in inputs_of(spec.family) if (spec.name, p.name, s) not in done]
             if not todo:
                 continue
             base = {"name": spec.name, "family": spec.family, "n_qubits": spec.n_qubits, "pipeline": p.name,

@@ -39,7 +39,7 @@ from qcbench.config import FAKE_BACKEND_NAME, FAMILIES, FIGURES_DIR, RESULTS_DIR
 from qcbench.correctness import equivalent  # noqa: E402
 from qcbench.mapping import get_backend, map_to_backend  # noqa: E402
 from qcbench.measures import estimated_fidelity, static_measures  # noqa: E402
-from qcbench.noisy import active_qubits, noisy_fidelity  # noqa: E402
+from qcbench.noisy import active_qubits, informative, inputs_for, noisy_fidelity  # noqa: E402
 from qcbench.pipelines import get_pipeline  # noqa: E402
 from qcbench.recommender import CANDIDATES  # noqa: E402
 from plot_results import COLOURS, INK, LABELS, VARIANTS  # noqa: E402
@@ -419,12 +419,17 @@ def page_explore():
     want = st.checkbox("Simulate the mapped circuits with the chip's gate and readout errors "
                        "(exact density matrix, a few seconds each)", value=False)
     if want:
-        inputs = st.multiselect("Input states", ["zero", "plus"], default=["plus"],
+        input_options = list(inputs_for(fam))
+        inputs = st.multiselect("Input states", input_options,
+                                default=["neel"] if "neel" in input_options else ["plus"],
                                 help="|0...0> and |+...+>. On some circuits one input gives a uniform ideal "
                                      "output (QFT on |0>). Depolarising noise is then invisible, since a fully "
                                      "depolarised output would score fidelity 1; only noise that pushes the output "
                                      "away from uniform shows. The floor column says when; rows with a floor above "
-                                     "0.5 are left out of the RQ4 analysis for that reason.")
+                                     "0.5 are left out of the RQ4 analysis for that reason. Trotter circuits also "
+                                     "have the Néel input |...0101> and are analysed on it: |0...0> is an "
+                                     "eigenstate of those circuits, so on it the fidelity is only the survival of "
+                                     "the all-zeros string.")
         rows = []
         for p in chosen:
             if p in too_big:
@@ -445,7 +450,8 @@ def page_explore():
                        "measured on the logical qubits' final positions only. Floor = what a fully depolarised "
                        "circuit would score on this input; a floor near 1 means depolarising noise is invisible "
                        "here (only noise that moves the output off uniform shows), so such rows are left out of "
-                       "the RQ4 analysis.")
+                       "the RQ4 analysis. So are Trotter rows on |0>, an eigenstate of those circuits: the Néel "
+                       "input is used for them instead.")
 
 
 def page_results():
@@ -534,8 +540,9 @@ def page_results():
     if nz is not None:
         st.subheader("RQ4 in numbers: static measures against the noise model")
         rq4 = csv(f"rq4_correlations_{backend}.csv")
-        inform = nz[nz.uniform_fidelity <= 0.5]
-        st.markdown(f"{len(nz)} noisy rows, {len(inform)} informative (uniform floor at most 0.5).")
+        inform = informative(nz[nz.status == "ok"])
+        st.markdown(f"{len(nz)} noisy rows, {len(inform)} informative: uniform floor at most 0.5, and the Trotter "
+                    "family on its Néel input instead of |0>, which is an eigenstate of those circuits.")
         if rq4 is not None:
             rq4 = rq4.rename(columns={rq4.columns[0]: "measure"}).set_index("measure")
             st.dataframe(rq4.style.format("{:.2f}", na_rep=""), width="stretch")

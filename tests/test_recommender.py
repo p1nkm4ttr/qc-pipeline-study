@@ -159,7 +159,7 @@ def test_value_table_noisy_averages_informative_inputs_only():
                                                      "p0_baseline", "p4_mixed"],
         "status": ["ok"] * 6, "input_state": ["zero", "plus", "zero", "plus", "zero", "zero"],
         "uniform_fidelity": [0.1, 0.9, 0.1, 0.9, 0.1, 0.1],
-        "noisy_fidelity": [0.8, 0.99, 0.6, 0.99, 0.5, 0.7]})
+        "noisy_fidelity": [0.8, 0.99, 0.6, 0.99, 0.5, 0.7]}).assign(family="f")
     t = rec.TARGETS["noisy_fidelity"]
     V = rec.value_table(pd.DataFrame(), t, noisy, candidates=["p0_baseline", "p4_mixed"])
     assert V.loc["x", "p0_baseline"] == pytest.approx(0.8)   # the plus row sits above the floor and is dropped
@@ -168,10 +168,31 @@ def test_value_table_noisy_averages_informative_inputs_only():
         rec.value_table(pd.DataFrame(), t, None)
 
 
+def test_value_table_scores_trotter_on_the_neel_input_not_on_zero():
+    """|0> is an eigenstate of the Trotter circuits: its rows pass the floor
+    test but are not analysed. A Trotter circuit that has no Neel rows drops
+    out with a reason; it is not scored on |0> by default."""
+    t = rec.TARGETS["noisy_fidelity"]
+    cands = ["p0_baseline", "p3_pauli"]
+    rows = [("t1", p, s, 0.01 if s == "zero" else 0.2, f, "density_matrix_exact")
+            for p, s, f in (("p0_baseline", "zero", 0.5), ("p3_pauli", "zero", 0.7),
+                            ("p0_baseline", "neel", 0.6), ("p3_pauli", "neel", 0.4))]
+    rows += [("t2", "p0_baseline", "zero", 0.01, 0.5, "density_matrix_exact"),
+             ("t2", "p3_pauli", "zero", 0.01, 0.7, "density_matrix_exact")]
+    noisy = _noisy_rows(rows).assign(family="trotter")
+    dropped = {}
+    V = rec.value_table(pd.DataFrame(), t, noisy, candidates=cands, dropped=dropped)
+    assert list(V.index) == ["t1"] and "t2" in dropped
+    assert V.loc["t1", "p0_baseline"] == pytest.approx(0.6) and V.loc["t1", "p3_pauli"] == pytest.approx(0.4)
+    # the same rows in another family are scored on both inputs: the rule is per family
+    V = rec.value_table(pd.DataFrame(), t, noisy.assign(family="qaoa"), candidates=cands)
+    assert V.loc["t1", "p3_pauli"] == pytest.approx(0.55) and V.loc["t2", "p3_pauli"] == pytest.approx(0.7)
+
+
 def _noisy_rows(spec):
     """spec: list of (name, pipeline, input, floor, fidelity, method)."""
     return pd.DataFrame(spec, columns=["name", "pipeline", "input_state", "uniform_fidelity", "noisy_fidelity",
-                                       "method"]).assign(status="ok")
+                                       "method"]).assign(status="ok", family="f")
 
 
 def test_value_table_noisy_needs_the_same_inputs_and_method_for_every_candidate():

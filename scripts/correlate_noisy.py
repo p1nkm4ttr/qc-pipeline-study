@@ -22,7 +22,9 @@ Three views, because they answer different questions:
 Rows whose uniform floor (fidelity a fully depolarised circuit would score)
 exceeds --max-floor are "uninformative" and excluded: on that input the
 benchmark output is too close to uniform for noise to show (QFT on |0>,
-adders on |+>). Counts are printed so the exclusion is visible.
+adders on |+>). The Trotter family is analysed on its Neel input, not on
+|0>, which is an eigenstate of those circuits (qcbench.noisy.informative
+holds both rules). Counts are printed so the exclusions are visible.
 
 Counts and depth are expected to correlate NEGATIVELY with fidelity and the
 estimated fidelity positively; the tables print the correlation with the
@@ -47,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from qcbench.benchmarks import load_manifest  # noqa: E402
 from qcbench.config import FAKE_BACKEND_NAME, RESULTS_DIR  # noqa: E402
+from qcbench.noisy import ANALYSIS_EXCLUDED, informative  # noqa: E402
 from run_all import circuit_hash  # noqa: E402
 
 
@@ -106,8 +109,10 @@ def load(backend: str, max_floor: float, exact_only: bool = False):
         df = df[~orphan]
     print(f"{noisy.name}: {len(df)} ok rows, {df.name.nunique()} circuits, {df.pipeline.nunique()} pipelines, "
           f"inputs {sorted(df.input_state.unique())}, methods {df.method.value_counts().to_dict()}")
-    info = df[df.uniform_fidelity <= max_floor].copy()
-    print(f"informative rows (uniform floor <= {max_floor}): {len(info)} of {len(df)}")
+    info = informative(df, max_floor).copy()
+    eigen = int(((df.uniform_fidelity <= max_floor) & ~df.index.isin(info.index)).sum())
+    print(f"informative rows (uniform floor <= {max_floor}, and not an eigenstate input: "
+          f"{ {f: list(s) for f, s in ANALYSIS_EXCLUDED.items()} } left out, {eigen} rows): {len(info)} of {len(df)}")
     print(info.groupby(["family", "input_state"]).size().unstack(fill_value=0).to_string(), "\n")
     return df, info
 
@@ -199,7 +204,7 @@ def main():
           f"(ties below {args.tie} skipped)")
     w = within_circuit(info, args.tie)
     print(w.round(3).to_string(), "\n")
-    print("3. Noisy fidelity gain over baseline per pipeline (informative rows, both inputs)")
+    print("3. Noisy fidelity gain over baseline per pipeline (informative rows, all inputs)")
     print(pipeline_gain(info).round(4).to_string(), "\n")
     print("   same, estimated fidelity gain on the same rows, for comparison")
     base = info[info.pipeline == "p0_baseline"].set_index(["name", "input_state"]).map_est_fidelity

@@ -104,6 +104,28 @@ def test_plus_preparation_uses_the_layout_positions():
         prepare_input(mapped, "random")
 
 
+def test_neel_preparation_flips_every_other_logical_qubit_without_noise():
+    from run_real import ideal_probabilities                      # the hardware run's Neel state, logical order
+    mapped = map_to_backend(load_circuit("trotter_4"), BACKEND)
+    prepped = prepare_input(mapped, "neel")
+    ys = [prepped.find_bit(q).index for inst in prepped.data if inst.operation.name == "y" for q in inst.qubits]
+    assert ys == list(mapped.layout.initial_index_layout(filter_ancillas=True))[::2]
+    # the preparation alone, under the device noise model, must still give one bitstring with certainty
+    only = prepped.copy_empty_like()
+    for inst in prepped.data[:len(ys)]:
+        only.append(inst)
+    only._layout = mapped._layout
+    r = noisy_fidelity(only, BACKEND, "zero")
+    assert r["ideal_entropy_bits"] == pytest.approx(0.0, abs=1e-9)
+    readout = [get_backend(BACKEND).target["measure"][(q,)].error for q in measured_positions(mapped)]
+    assert r["noisy_fidelity"] == pytest.approx(np.prod([1 - e for e in readout]), abs=1e-9)
+    # same output distribution as the hardware script computes for the logical circuit (bit order aside)
+    neel = noisy_fidelity(mapped, BACKEND, "neel")
+    want = ideal_probabilities("trotter_4", "neel")
+    assert neel["ideal_entropy_bits"] == pytest.approx(float(-np.sum(want[want > 1e-15] * np.log2(want[want > 1e-15]))), abs=1e-6)
+    assert neel["ideal_entropy_bits"] > 0.5 > noisy_fidelity(mapped, BACKEND, "zero")["ideal_entropy_bits"]
+
+
 def test_fallback_to_shots_when_too_wide():
     mapped = map_to_backend(load_circuit("qft_4"), BACKEND)
     r = noisy_fidelity(mapped, BACKEND, "plus", max_dm_qubits=3)

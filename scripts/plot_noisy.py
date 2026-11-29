@@ -2,13 +2,14 @@
 
   figures/noisy_vs_est_<backend>.png      estimated fidelity against noisy Hellinger
                                           fidelity, one point per (circuit, pipeline,
-                                          input); filled = |0> input, hollow = |+>
+                                          input); filled = |0> input, hollow = |+>,
+                                          diamond = Neel (the Trotter family)
   figures/measure_agreement_<backend>.png how often each static measure orders two
                                           pipelines the same way the noise model
                                           does, within a circuit (correlate_noisy)
 
-Only informative rows (uniform floor <= --max-floor) are drawn, same rule as
-correlate_noisy.py. Variants hidden unless --variants, colours as in
+Only informative rows are drawn (uniform floor <= --max-floor, Trotter on
+its Neel input and not on |0>), same rule as correlate_noisy.py. Variants hidden unless --variants, colours as in
 plot_results.py.
 
     PYTHONUTF8=1 .venv/Scripts/python.exe -I scripts/plot_noisy.py
@@ -39,12 +40,13 @@ def scatter(info, pipelines, out):
     fig, ax = plt.subplots(figsize=(6.5, 5.5))
     for p in ["p0_baseline"] + pipelines:
         d = info[info.pipeline == p]
-        for s, face in (("zero", COLOURS.get(p, INK)), ("plus", "none")):
+        for s, marker, face in (("zero", "o", COLOURS.get(p, INK)), ("plus", "o", "none"),
+                                ("neel", "D", COLOURS.get(p, INK))):
             dd = d[d.input_state == s]
             if dd.empty:
                 continue
-            ax.scatter(dd.map_est_fidelity, dd.noisy_fidelity, s=30, facecolor=face,
-                       edgecolor=COLOURS.get(p, INK), linewidth=1.0, alpha=0.9,
+            ax.scatter(dd.map_est_fidelity, dd.noisy_fidelity, s=30 if marker == "o" else 24, marker=marker,
+                       facecolor=face, edgecolor=COLOURS.get(p, INK), linewidth=1.0, alpha=0.9,
                        label=LABELS.get(p, "P0 baseline") if s == "zero" else None)
     ax.plot([0, 1], [0, 1], color=INK, linewidth=1, linestyle="--")
     ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02)
@@ -55,13 +57,16 @@ def scatter(info, pipelines, out):
     # input-state key drawn by hand so colour stays the pipeline's
     ax.scatter([], [], s=30, facecolor=INK, edgecolor=INK, label="filled: input |0...0>")
     ax.scatter([], [], s=30, facecolor="none", edgecolor=INK, label="hollow: input |+...+>")
+    ax.scatter([], [], s=24, marker="D", facecolor=INK, edgecolor=INK, label="diamond: Néel input |...0101> (Trotter)")
     ax.legend(frameon=False, fontsize=8, loc="lower right")
     n0 = (info.input_state == "zero").sum(); n1 = (info.input_state == "plus").sum()
+    n2 = (info.input_state == "neel").sum()
     ns = int((info.method != "density_matrix_exact").sum()) if "method" in info.columns else 0
-    fig.text(0.01, 0.035, f"{n0} points on |0>, {n1} on |+>; cases whose ideal output is near uniform "
-             f"(depolarising noise invisible) omitted. {len(info) - ns} points are exact density-matrix results, "
-             f"{ns} are 4096-shot samples (over 12 active qubits)", fontsize=8, color=INK)
-    _stamp(fig, out); fig.tight_layout(rect=(0, 0.06, 1, 1)); fig.savefig(out, dpi=160); plt.close(fig)
+    fig.text(0.01, 0.045, f"{n0} points on |0>, {n1} on |+>, {n2} on the Néel state. Omitted: cases whose ideal output "
+             f"is near uniform\n(depolarising noise invisible) and Trotter on |0> (an eigenstate of those circuits).\n"
+             f"{len(info) - ns} points are exact density-matrix results, {ns} are 4096-shot samples "
+             f"(over 12 active qubits)", fontsize=8, color=INK, va="bottom")
+    _stamp(fig, out); fig.tight_layout(rect=(0, 0.13, 1, 1)); fig.savefig(out, dpi=160); plt.close(fig)
 
 
 def agreement(info, out, tie):
