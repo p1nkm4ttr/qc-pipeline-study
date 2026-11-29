@@ -21,5 +21,29 @@
     "status": "done",
     "fetched_utc": "2026-11-09T15:59:46+00:00",
     "usage_seconds": 25
+  },
+  {
+    "job_id": "dc04hdinj2vs73ddeic0",
+    "device": "ibm_marrakesh",
+    "submitted_utc": "2026-11-20T13:18:47+00:00",
+    "n_pubs": 24,
+    "shots": 4096,
+    "circuits": [
+      "trotter_6:zero",
+      "trotter_6:neel",
+      "trotter_8:zero",
+      "trotter_8:neel",
+      "grover_4:zero",
+      "grover_4:zero"
+    ],
+    "pipelines": [
+      "p0_baseline",
+      "p2_zx",
+      "p3_pauli",
+      "p4_mixed"
+    ],
+    "status": "done",
+    "fetched_utc": "2026-11-20T13:21:26+00:00",
+    "usage_seconds": 30
   }
 ]

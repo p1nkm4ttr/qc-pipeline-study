@@ -59,16 +59,23 @@ CIRCUITS = ["trotter_6", "trotter_8", "grover_4", "cdkm_adder_4", "qft_4"]
 PIPELINES = ["p0_baseline", "p2_zx", "p3_pauli", "p4_mixed"]
 INPUTS = ("zero", "plus")   # per circuit the one whose ideal output is further from uniform is used
 JOBS = RESULTS_DIR / "real_jobs.json"
-FIELDS = ["job_id", "device", "name", "family", "n_qubits", "pipeline", "input_state", "n_active", "n_cz",
+FIELDS = ["job_id", "device", "name", "family", "n_qubits", "pipeline", "input_state", "rep", "ideal_outcomes",
+          "n_active", "n_cz",
           "map_total_gates", "map_two_qubit_gates", "map_depth", "map_est_fidelity", "sim_fidelity", "sim_tvd",
           "uniform_fidelity", "real_fidelity", "real_tvd", "shots", "correct_map", "submitted_utc", "calibration_utc",
           "git_hash", "code_hash", "circuit_hash"]
 
 
 def preparation(n: int, input_state: str) -> QuantumCircuit:
+    """|0...0> (nothing), |+...+> (H everywhere) or the Neel state |...0101>
+    (X on the even qubits). The Neel state is not an eigenstate of the XXZ
+    chain and half its qubits are excited, so unlike |0...0> its output is
+    not the state energy relaxation drives towards."""
     prep = QuantumCircuit(n)
     if input_state == "plus":
         prep.h(range(n))
+    elif input_state == "neel":
+        prep.x(range(0, n, 2))
     elif input_state != "zero":
         raise ValueError(input_state)
     return prep
@@ -133,10 +140,21 @@ def build(device: str, circuits: list[str], pipelines: list[str], shots: int):
     print(f"noise model from {device}'s calibration ({cal}) built in {time.perf_counter() - t0:.1f}s", flush=True)
     rows, pubs = [], []
     git, code = git_hash(), code_hash()
-    for name in circuits:
+    seen: dict[tuple[str, str], int] = {}
+    for entry in circuits:
+        # "name" picks the input automatically; "name:input" forces it; listing an entry twice
+        # sends it twice (rep 0, 1, ...) for run-to-run spread inside one job
+        name, _, forced = entry.partition(":")
         original = load_circuit(name)
         n = original.num_qubits
-        input_state, ideal, floor = choose_input(name)
+        if forced:
+            input_state = forced
+            ideal = ideal_probabilities(name, input_state)
+            floor = hellinger_fidelity(ideal, np.full(len(ideal), 1 / len(ideal)))
+        else:
+            input_state, ideal, floor = choose_input(name)
+        rep = seen.get((name, input_state), 0)
+        seen[(name, input_state)] = rep + 1
         with_prep = preparation(n, input_state).compose(original)
         for p in pipelines:
             t0 = time.perf_counter()
@@ -148,7 +166,8 @@ def build(device: str, circuits: list[str], pipelines: list[str], shots: int):
             sf, st = sim_fidelity(sim, circuit, ideal, n, shots)
             ok = equivalent(with_prep, mapped)
             rows.append({"device": device, "name": name, "family": name.rsplit("_", 1)[0], "n_qubits": n,
-                         "pipeline": p, "input_state": input_state, "n_active": len(active_qubits(mapped)),
+                         "pipeline": p, "input_state": input_state, "rep": rep,
+                         "ideal_outcomes": int((ideal > 1e-9).sum()), "n_active": len(active_qubits(mapped)),
                          "n_cz": int(mapped.count_ops().get("cz", 0)), "map_total_gates": sm["total_gates"],
                          "map_two_qubit_gates": sm["two_qubit_gates"], "map_depth": sm["depth"],
                          "map_est_fidelity": est, "sim_fidelity": sf, "sim_tvd": st, "uniform_fidelity": floor,
@@ -156,7 +175,7 @@ def build(device: str, circuits: list[str], pipelines: list[str], shots: int):
                          "calibration_utc": cal, "git_hash": git, "code_hash": code,
                          "circuit_hash": _hash_by_name(name)})
             pubs.append(circuit)
-            print(f"{name:14s} |{input_state:4s}> {p:12s} cz {rows[-1]['n_cz']:4d} depth {sm['depth']:4d} "
+            print(f"{name:14s} |{input_state:4s}> rep {rep} {p:12s} cz {rows[-1]['n_cz']:4d} depth {sm['depth']:4d} "
                   f"active {rows[-1]['n_active']:2d} estF {est:.3f} simF {sf:.3f} floor {floor:.3f} correct {ok} "
                   f"({time.perf_counter() - t0:.1f}s)", flush=True)
     return backend, rows, pubs
@@ -251,13 +270,16 @@ def cmd_fetch(args):
     print(view.round(3).to_string(index=False))
     print("\nper circuit: does the ordering of pipelines agree? (Spearman of est / sim against real)")
     from scipy.stats import spearmanr
-    for name, d in df.groupby("name"):
+    if "rep" not in df.columns:
+        df["rep"] = 0
+    for (cname, s, rep), d in df.groupby(["name", "input_state", "rep"], sort=False):
+        name = f"{cname} |{s}> #{rep}"
         if d.pipeline.nunique() < 3:
             continue
         r_est = spearmanr(d.map_est_fidelity, d.real_fidelity).correlation
         r_sim = spearmanr(d.sim_fidelity, d.real_fidelity).correlation
         best_real = d.loc[d.real_fidelity.idxmax(), "pipeline"]; best_est = d.loc[d.map_est_fidelity.idxmax(), "pipeline"]
-        print(f"  {name:14s} rho(est, real) {r_est:+.2f}  rho(sim, real) {r_sim:+.2f}  best on chip {best_real}, "
+        print(f"  {name:24s} rho(est, real) {r_est:+.2f}  rho(sim, real) {r_sim:+.2f}  best on chip {best_real}, "
               f"best by estimate {best_est}")
     print(f"\nwrote {path}")
 
@@ -267,7 +289,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("submit")
     s.add_argument("--device", default=None, help="default: least busy operational device on the plan")
-    s.add_argument("--circuits", default=None, help=f"comma list, default {','.join(CIRCUITS)}")
+    s.add_argument("--circuits", default=None,
+                   help=f"comma list, default {','.join(CIRCUITS)}; 'name:input' forces zero, plus or neel; "
+                        "repeat an entry to send it more than once")
     s.add_argument("--pipelines", default=None, help=f"comma list, default {','.join(PIPELINES)}")
     s.add_argument("--shots", type=int, default=SHOTS)
     s.add_argument("--dry-run", action="store_true")
