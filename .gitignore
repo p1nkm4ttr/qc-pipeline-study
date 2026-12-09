@@ -7,7 +7,6 @@ __pycache__/
 
 # documentation and write-ups stay local
 PLAN.md
-README.md
 notebooks/
 report/
 poster/
@@ -15,6 +14,8 @@ slides/
 .ipynb_checkpoints/
 *.ipynb
 *.md
+# the top-level README is the one exception
+!/README.md
 
 # heavy outputs
 results/*.pkl
